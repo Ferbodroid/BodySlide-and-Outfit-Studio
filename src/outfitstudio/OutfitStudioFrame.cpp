@@ -639,6 +639,7 @@ OutfitStudioFrame::OutfitStudioFrame(const wxPoint& pos, const wxSize& size) {
 	if (leftPanel) {
 		glView = new wxGLPanel(leftPanel, wxDefaultSize, GLSurface::GetGLAttribs());
 		glView->SetNotifyWindow(this);
+		UpdatePivotAnchorTools(false, false);
 		glView->SetColorsVisible(menuBar->IsChecked(XRCID("btnEnableVertexColors")));
 
 		float brushSize = OutfitStudioConfig.GetFloatValue("BrushSettings.brushsize");
