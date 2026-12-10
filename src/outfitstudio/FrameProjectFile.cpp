@@ -1866,6 +1866,7 @@ void OutfitStudioFrame::RefreshGUIFromProj(bool render, bool stashMasks) {
 
 	UpdateUndoTools();
 	glView->UpdateFloor();
+	UpdatePivotAnchorTools(glView->IsPivotAnchorCaptureActive(), !glView->IsPivotAnchorCaptureActive() && glView->HasPivotAnchors());
 
 	if (render)
 		glView->Render();
