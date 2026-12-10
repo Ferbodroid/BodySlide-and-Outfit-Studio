@@ -10,6 +10,7 @@ See the included LICENSE file
 #include <algorithm>
 #include <array>
 #include <map>
+#include <limits>
 
 using namespace nifly;
 
@@ -1199,20 +1200,21 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 	dv.y *= pick.view.y;
 	dv.z *= pick.view.z;
 
-	Vector3 center = m->TransformPosModelToMesh(pick.center);
+	// Individual-origin deltas are evaluated in model space around each anchor.
+	const Vector3 center = useInfluenceOrigins ? Vector3() : m->TransformPosModelToMesh(pick.center);
 
 	Matrix4 xform;
 	if (xformType == 0) {
-		xform.Translate(m->TransformDiffModelToMesh(dv) * strength);
+		xform.Translate((useInfluenceOrigins ? dv : m->TransformDiffModelToMesh(dv)) * strength);
 	}
 	else if (xformType == 1) {
 		xform.PushTranslate(center);
 
-		Vector3 a = pick.origin - center;
-		Vector3 b = pickInfo.origin - center;
+		Vector3 a = pick.origin - (useInfluenceOrigins ? pick.center : center);
+		Vector3 b = pickInfo.origin - (useInfluenceOrigins ? pick.center : center);
 		Vector3 dir = a.cross(b);
 		float sign = dir.dot(pick.normal);
-		float angle = a.angle(pickInfo.origin - center);
+		float angle = a.angle(b);
 		if (sign < 0)
 			angle = -angle;
 
@@ -1236,8 +1238,8 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 	else if (xformType == 3) {
 		xform.PushTranslate(center);
 
-		Vector3 a = m->TransformPosModelToMesh(pick.origin) - center;
-		Vector3 b = m->TransformPosModelToMesh(pickInfo.origin) - center;
+		Vector3 a = useInfluenceOrigins ? pick.origin - pick.center : m->TransformPosModelToMesh(pick.origin) - center;
+		Vector3 b = useInfluenceOrigins ? pickInfo.origin - pick.center : m->TransformPosModelToMesh(pickInfo.origin) - center;
 		Vector3 dist = a + b;
 
 		float scale = (dist.x + dist.y) / 2.0f;
@@ -1249,27 +1251,54 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 	}
 
 	TweakBrushMeshCache* meshCache = &cache[m];
-	auto isInfluenced = [this, m](const Vector3& startMesh) {
-		if (!useInfluenceOrigins)
-			return true;
-
-		const Vector3 startModel = m->TransformPosMeshToModel(startMesh);
-		for (const auto& origin : influenceOrigins) {
-			// A zero radius deliberately disables this origin, including its anchor vertex.
-			if (origin.radius > EPSILON && startModel.DistanceTo(origin.position) <= origin.radius)
-				return true;
-		}
-		return false;
+	auto reflectX = [this](Vector3 point) {
+		point.x = 2.0f * mirrorPlaneX - point.x;
+		return point;
 	};
 
-	if (!bMirror) {
+	if (useInfluenceOrigins) {
+		for (int p = 0; p < meshCache->nCachedPoints; ++p) {
+			const Vector3 start = startState[p];
+			const Vector3 model = m->TransformPosMeshToModel(start);
+			const TweakBrushInfluenceOrigin* nearest = nullptr;
+			float bestDistance = std::numeric_limits<float>::infinity();
+			bool mirrored = false;
+			for (const auto& origin : influenceOrigins) {
+				if (origin.radius <= EPSILON)
+					continue;
+				const float directDistance = model.DistanceTo(origin.position);
+				const float mirrorDistance = bMirror ? reflectX(model).DistanceTo(origin.position) : std::numeric_limits<float>::infinity();
+				const float distance = std::min(directDistance, mirrorDistance);
+				const bool oppositeSide = (model.x - mirrorPlaneX) * (pick.origin.x - mirrorPlaneX) < 0.0f;
+				const bool useMirror = mirrorDistance < directDistance || (bMirror && mirrorDistance == directDistance && oppositeSide);
+				// A vertex in overlapping regions is transformed once. Prefer the
+				// nearest origin, then the matching side for symmetric mirror pairs.
+				if (distance > origin.radius || distance > bestDistance)
+					continue;
+				if (distance == bestDistance && (mirrored == oppositeSide || useMirror != oppositeSide))
+					continue;
+				bestDistance = distance;
+				nearest = &origin;
+				mirrored = useMirror;
+			}
+			Vector3 end = start;
+			if (nearest) {
+				const Vector3 source = mirrored ? reflectX(model) : model;
+				Vector3 target = nearest->position + xform * (source - nearest->position);
+				if (mirrored)
+					target = reflectX(target);
+				if (bMirror && fabs(model.x - mirrorPlaneX) <= EPSILON)
+					target.x = mirrorPlaneX;
+				const float weight = m->mask ? 1.0f - m->mask[p] : 1.0f;
+				end += m->TransformDiffModelToMesh(target - model) * weight;
+			}
+			endState[p] = m->verts[p] = end;
+		}
+	}
+	else if (!bMirror) {
 		// Preserve the existing non-mirrored transform path exactly.
 		for (int p = 0; p < meshCache->nCachedPoints; p++) {
 			Vector3 vs = startState[p];
-			if (!isInfluenced(vs)) {
-				endState[p] = m->verts[p] = vs;
-				continue;
-			}
 			Vector3 ve = xform * vs;
 			ve -= vs;
 
@@ -1280,27 +1309,15 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 		}
 	}
 	else {
-		// Mirror the complete gizmo transform across the model-space X=0
-		// plane.  This is M * T * M: translation along X changes sign,
-		// rotations about Y/Z reverse direction, and scale stays aligned.
-		auto reflectX = [](Vector3 point) {
-			point.x = -point.x;
-			return point;
-		};
-
 		// The anchor centroid identifies the side being edited.  When the
 		// pivot lies on the symmetry plane, use the initial gizmo pick side.
-		float sourceSide = pick.center.x;
+		float sourceSide = pick.center.x - mirrorPlaneX;
 		if (fabs(sourceSide) <= EPSILON)
-			sourceSide = pick.origin.x;
+			sourceSide = pick.origin.x - mirrorPlaneX;
 		sourceSide = sourceSide < 0.0f ? -1.0f : 1.0f;
 
 		for (int p = 0; p < meshCache->nCachedPoints; p++) {
 			const Vector3 startMesh = startState[p];
-			if (!isInfluenced(startMesh)) {
-				endState[p] = m->verts[p] = startMesh;
-				continue;
-			}
 			const Vector3 startModel = m->TransformPosMeshToModel(startMesh);
 
 			const Vector3 directModel = m->TransformPosMeshToModel(xform * startMesh);
@@ -1311,11 +1328,11 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 			const Vector3 mirroredEndModel = reflectX(m->TransformPosMeshToModel(mirroredEndMesh));
 
 			Vector3 transformedModel;
-			if (fabs(startModel.x) <= EPSILON) {
+			if (fabs(startModel.x - mirrorPlaneX) <= EPSILON) {
 				// Keep vertices on the symmetry plane on that plane.
 				transformedModel = (directModel + mirroredEndModel) * 0.5f;
 			}
-			else if (startModel.x * sourceSide > 0.0f) {
+			else if ((startModel.x - mirrorPlaneX) * sourceSide > 0.0f) {
 				transformedModel = directModel;
 			}
 			else {

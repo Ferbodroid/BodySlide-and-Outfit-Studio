@@ -376,6 +376,7 @@ class TB_XForm : public TweakBrush {
 	int xformType = 0; // 0 = Move, 1 = Rotate, 2 = Scale, 3 = Uniform Scale
 	std::vector<TweakBrushInfluenceOrigin> influenceOrigins;
 	bool useInfluenceOrigins = false;
+	float mirrorPlaneX = 0.0f;
 
 public:
 	TB_XForm();
@@ -388,6 +389,7 @@ public:
 	void GetWorkingPlane(nifly::Vector3& outPlaneNormal, float& outPlaneDist);
 	int CachedPointIndex(Mesh*, int query) { return query; }
 	void SetXFormType(int type) { xformType = type; }
+	void SetMirrorPlaneX(float x) { mirrorPlaneX = x; }
 	void SetInfluenceOrigins(const std::vector<TweakBrushInfluenceOrigin>& origins) {
 		influenceOrigins = origins;
 		useInfluenceOrigins = true;

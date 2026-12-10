@@ -1,5 +1,6 @@
 #include "components/AddOnSliders.h"
 #include "components/MaskOps.h"
+#include "components/TweakBrush.h"
 #include "components/SliderSetIndex.h"
 #include "project/BrushStrokeController.h"
 #include "project/OutfitProject.h"
@@ -2142,4 +2143,64 @@ TEST_CASE("Mesh vertex anchor centroid is averaged in model space", "[Mesh]") {
 	CHECK(unchanged.x == Catch::Approx(5.0f));
 	CHECK(unchanged.y == Catch::Approx(6.0f));
 	CHECK(unchanged.z == Catch::Approx(7.0f));
+}
+
+TEST_CASE("Gizmo transforms use individual origins and the selected mirror plane", "[GizmoOrigins]") {
+	Mesh mesh;
+	mesh.nVerts = 5;
+	mesh.verts = std::make_unique<Vector3[]>(mesh.nVerts);
+	const Vector3 initial[] = {{2, 0, 0}, {3, 0, 0}, {8, 0, 0}, {9, 0, 0}, {14, 0, 0}};
+	std::copy(std::begin(initial), std::end(initial), mesh.verts.get());
+	TB_XForm brush;
+	brush.setMirror(false);
+	brush.setStrength(1.0f);
+	brush.SetInfluenceOrigins({{initial[0], 1.5f}, {initial[2], 1.5f}});
+	TweakPickInfo pick{}, drag{};
+	pick.center = Vector3(5, 0, 0);
+	pick.origin = Vector3(6, 0, 0);
+	pick.normal = Vector3(0, 0, 1);
+	pick.view = Vector3(1, 0, 0);
+	drag.origin = Vector3(5, 1, 0);
+	UndoStateProject undo;
+	undo.usss.resize(1);
+	auto apply = [&](int type) {
+		brush.SetXFormType(type);
+		brush.strokeInit({&mesh}, pick, undo);
+		brush.brushAction(&mesh, drag, nullptr, 0, undo.usss[0]);
+	};
+
+	SECTION("Rotate the two neighborhoods independently") {
+		apply(1);
+		for (int i : {0, 2, 4})
+			CHECK(mesh.verts[i].DistanceTo(initial[i]) < 0.0001f);
+		for (int i : {1, 3}) {
+			CHECK(mesh.verts[i].x == Catch::Approx(initial[i-1].x));
+			CHECK(std::fabs(mesh.verts[i].y) == Catch::Approx(1.0f));
+		}
+	}
+	SECTION("Scale about each origin and leave outside vertices still") {
+		drag.origin = Vector3(16, 0, 0);
+		apply(2);
+		for (int i : {0, 2, 4})
+			CHECK(mesh.verts[i].DistanceTo(initial[i]) < 0.0001f);
+		CHECK(mesh.verts[1].x == Catch::Approx(4.0f));
+		CHECK(mesh.verts[3].x == Catch::Approx(10.0f));
+	}
+	SECTION("Shared pivot scales every vertex regardless of stored radii") {
+		brush.ClearInfluenceOrigins();
+		drag.origin = Vector3(16, 0, 0);
+		apply(2);
+		for (int i = 0; i < mesh.nVerts; ++i)
+			CHECK(mesh.verts[i].x == Catch::Approx(5 + 2 * (initial[i].x - 5)));
+	}
+	SECTION("Mirror translation reaches the reflected region around X=5") {
+		brush.SetMirrorPlaneX(5);
+		brush.SetInfluenceOrigins({{initial[2], 1.5f}});
+		brush.setMirror(true);
+		drag.origin = Vector3(7, 0, 0);
+		apply(0);
+		CHECK(mesh.verts[0].x == Catch::Approx(1));
+		CHECK(mesh.verts[2].x == Catch::Approx(9));
+		CHECK(mesh.verts[4].x == Catch::Approx(14));
+	}
 }

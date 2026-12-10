@@ -504,6 +504,9 @@ OutfitStudioFrame::OutfitStudioFrame(const wxPoint& pos, const wxSize& size) {
 	originSelectedLabel = dynamic_cast<wxStaticText*>(FindWindowByName("originSelectedLabel"));
 	originRadiusCtrl = dynamic_cast<wxTextCtrl*>(FindWindowByName("originRadiusCtrl"));
 	originTransparencySlider = dynamic_cast<wxSlider*>(FindWindowByName("originTransparencySlider"));
+	Bind(wxEVT_MENU, [this](wxCommandEvent& event) {
+		glView->SetIndividualOrigins(event.IsChecked());
+	}, XRCID("editIndividualOrigins"));
 	if (originSettingsPane)
 		originSettingsPane->Show(false);
 	if (originRadiusCtrl) {

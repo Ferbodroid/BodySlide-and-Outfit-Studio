@@ -116,7 +116,8 @@ bool wxGLPanel::StartTransform(const wxPoint& screenPos) {
 				anchor.radius
 			});
 		}
-		if (attachedPivotAnchors.empty())
+		translateBrush.SetMirrorPlaneX(attachedPivotAnchors.empty() ? 0.0f : xformCenter.x);
+		if (!individualOrigins || attachedPivotAnchors.empty())
 			translateBrush.ClearInfluenceOrigins();
 		else
 			translateBrush.SetInfluenceOrigins(influenceOrigins);
@@ -702,7 +703,7 @@ void wxGLPanel::UpdateAttachedPivotMarkers(const Vector3& center) {
 			marker->prop.alpha = markerAlpha;
 
 		const std::string radiusName = "AttachedPivotAnchorRadius_" + std::to_string(i);
-		if (anchors[i].radius > EPSILON) {
+		if (individualOrigins && anchors[i].radius > EPSILON) {
 			const float ringThickness = std::max(0.004f, anchors[i].radius * 0.015f);
 			Mesh* radiusRing = gls.AddVis3dRing(pos, normal, anchors[i].radius, ringThickness, Vector3(0.2f, 0.85f, 1.0f), radiusName);
 			if (radiusRing)
@@ -753,6 +754,15 @@ void wxGLPanel::UpdateAttachedPivot() {
 	gls.RenderOneFrame();
 }
 
+void wxGLPanel::SetIndividualOrigins(bool enabled) {
+	individualOrigins = enabled;
+	isSelectingPivotAnchor = false;
+	isAdjustingPivotAnchorRadius = false;
+	selectedPivotAnchorIndex = -1;
+	os->HideOriginSettings();
+	UpdateAttachedPivot();
+}
+
 void wxGLPanel::SetSelectedPivotAnchorRadius(float radius) {
 	if (pivotAnchorCaptureActive || selectedPivotAnchorIndex < 0 || selectedPivotAnchorIndex >= static_cast<int>(attachedPivotAnchors.size()) || !std::isfinite(radius))
 		return;
@@ -770,7 +780,7 @@ void wxGLPanel::SetPivotMarkerTransparency(float transparency) {
 }
 
 bool wxGLPanel::StartPivotAnchorInteraction(const wxPoint& screenPos) {
-	if (pivotAnchorCaptureActive || attachedPivotAnchors.empty() || !os
+	if (!individualOrigins || pivotAnchorCaptureActive || attachedPivotAnchors.empty() || !os
 		|| (os->currentTabButton != os->meshTabButton && os->currentTabButton != os->lightsTabButton))
 		return false;
 

@@ -63,6 +63,7 @@ public:
 	}
 
 	void BeginPivotAnchorCapture();
+	void SetIndividualOrigins(bool enabled);
 	void ClearPivotAnchors();
 	void CancelPivotAnchorCapture();
 	bool IsPivotAnchorCaptureActive() const { return pivotAnchorCaptureActive; }
@@ -425,6 +426,7 @@ private:
 
 	std::vector<PivotAnchor> attachedPivotAnchors;
 	std::vector<PivotAnchor> pendingPivotAnchors;
+	bool individualOrigins = false;
 	bool pivotAnchorCaptureActive = false;
 	bool isCapturingPivotAnchor = false;
 	bool isSelectingPivotAnchor = false;

@@ -2502,6 +2502,11 @@
 				<help>Redo the next undone action.</help>
 			</object>
 			<object class="separator" />
+			<object class="wxMenuItem" name="editIndividualOrigins">
+				<label>Use Individual Origins</label>
+				<help>Rotate and scale each radius around its own anchor. Uncheck to use a shared pivot.</help>
+				<checkable>1</checkable>
+			</object>
 			<object class="wxMenuItem" name="editPivotAnchors">
 				<label>Edit Pivot Anchors</label>
 				<help>Pick one or more vertices from the selected shapes to define individual-origin influence regions. Enter commits; Escape cancels.</help>
