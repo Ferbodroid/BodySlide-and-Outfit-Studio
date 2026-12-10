@@ -2302,7 +2302,7 @@
 																			<border>5</border>
 																			<object class="wxSlider" name="originTransparencySlider">
 																				<size>150,25</size>
-																				<value>25</value>
+																				<value>0</value>
 																				<min>0</min>
 																				<max>100</max>
 																				<tooltip>Adjust transparency of cyan origin markers and the orange pivot marker.</tooltip>
