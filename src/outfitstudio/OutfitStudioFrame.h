@@ -54,6 +54,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <wx/srchctrl.h>
 #include <wx/stdpaths.h>
 #include <wx/stopwatch.h>
+#include <wx/stattext.h>
+#include <wx/textctrl.h>
 #include <wx/timer.h>
 #include <wx/tokenzr.h>
 #include <wx/treectrl.h>
@@ -245,6 +247,10 @@ public:
 	wxCollapsiblePane* animationPane = nullptr;
 	wxCollapsiblePane* notesPane = nullptr;
 	wxTextCtrl* projectNotes = nullptr;
+	wxCollapsiblePane* originSettingsPane = nullptr;
+	wxStaticText* originSelectedLabel = nullptr;
+	wxTextCtrl* originRadiusCtrl = nullptr;
+	wxSlider* originTransparencySlider = nullptr;
 
 	wxTreeItemId shapesRoot;
 	wxTreeItemId outfitRoot;
@@ -809,6 +815,10 @@ public:
 	// Re-lays out the bottom panel, capping the scrolled tool area so the
 	// slider list below it keeps its room no matter how many panes are open.
 	void UpdateToolScrollLayout();
+	void UpdatePivotAnchorTools(bool editing, bool committed);
+	void ShowOriginSettings(size_t index, size_t count, float radius, float transparency);
+	void UpdateOriginRadius(float radius);
+	void HideOriginSettings();
 	void ApplyPose();
 	// Called after a bone/node transform is applied, to re-enable the
 	// transform tool on the bones tab and refresh the bone tree icons so
