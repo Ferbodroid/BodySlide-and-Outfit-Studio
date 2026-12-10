@@ -44,6 +44,11 @@ void OutfitStudioFrame::SelectTool(ToolID tool) {
 		menuBar->Check(id, state);
 		toolBarV->ToggleTool(id, state);
 		glView->SetTransformMode(state);
+		// Transform mode changes whether X Mirror is available even when the
+		// current selection tool has no brush. Refresh both availability and
+		// checked state here rather than waiting for the next brush change.
+		ReEnableToolOptionsUI();
+		ReToggleToolOptionsUI();
 		return;
 	}
 
