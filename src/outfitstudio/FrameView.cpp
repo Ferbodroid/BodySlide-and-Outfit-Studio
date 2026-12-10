@@ -569,6 +569,8 @@ void OutfitStudioFrame::EnableStandardTools() {
 				 "refineMesh"},
 				true);
 	EnableTools({"btnWeightBrush", "btnColorBrush", "btnAlphaBrush"}, false);
+	if (glView)
+		UpdatePivotAnchorTools(glView->IsPivotAnchorCaptureActive(), !glView->IsPivotAnchorCaptureActive() && glView->HasPivotAnchors());
 }
 
 void OutfitStudioFrame::ShowTab(wxStateButton* tab, wxWindow* panel) {
