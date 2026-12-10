@@ -101,6 +101,8 @@ bool wxGLPanel::StartTransform(const wxPoint& screenPos) {
 	else
 		return false;
 
+	translateBrush.setMirror(!nodesMode && !bonesMode && GetToolOptionXMirror());
+
 	if (!nodesMode && !bonesMode) {
 		activeStroke = std::make_unique<TweakStroke>(gls.GetActiveMeshes(), &translateBrush, *os->editor.undoHistory.PushState());
 
@@ -418,6 +420,7 @@ void wxGLPanel::EndTransform() {
 
 	ShowTransformTool();
 	os->UpdateUndoTools();
+	translateBrush.setMirror(false);
 }
 
 bool wxGLPanel::StartPivotPosition(const wxPoint& screenPos) {
@@ -450,6 +453,7 @@ bool wxGLPanel::StartPivotPosition(const wxPoint& screenPos) {
 	else
 		return false;
 
+	translateBrush.setMirror(false);
 	std::vector<Mesh*> strokeMeshes{hitMesh};
 	activeStroke = std::make_unique<TweakStroke>(strokeMeshes, &translateBrush, *os->editor.undoHistory.PushState());
 	activeStroke->beginStroke(tpi);
