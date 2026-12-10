@@ -360,13 +360,66 @@ static const std::pair<const char*, ToolID> ToolButtons[] = {
 };
 
 void OutfitStudioFrame::OnEditPivotAnchors(wxCommandEvent& WXUNUSED(event)) {
-	if (glView)
+	if (!glView)
+		return;
+
+	if (glView->IsPivotAnchorCaptureActive())
+		glView->CancelPivotAnchorCapture();
+	else
 		glView->BeginPivotAnchorCapture();
 }
 
 void OutfitStudioFrame::OnClearPivotAnchors(wxCommandEvent& WXUNUSED(event)) {
 	if (glView)
 		glView->ClearPivotAnchors();
+}
+
+void OutfitStudioFrame::UpdatePivotAnchorTools(bool editing, bool committed) {
+	const bool active = editing || committed;
+	if (menuBar) {
+		menuBar->Check(XRCID("editPivotAnchors"), active);
+		menuBar->Enable(XRCID("editClearPivotAnchors"), active);
+	}
+	if (toolBarV) {
+		const int editId = XRCID("btnEditPivotAnchors");
+		toolBarV->ToggleTool(editId, active);
+		toolBarV->EnableTool(XRCID("btnClearPivotAnchors"), active);
+
+		const char* iconName = editing ? "PivotAnchorsEditing.svg" : (committed ? "PivotAnchorsCommitted.svg" : "PivotAnchors.svg");
+		wxBitmap icon(wxString::FromUTF8(Config["AppDir"]) + "/res/images/" + iconName, wxBITMAP_TYPE_ANY);
+		if (icon.IsOk())
+			toolBarV->SetToolNormalBitmap(editId, icon);
+		toolBarV->Realize();
+	}
+}
+
+void OutfitStudioFrame::ShowOriginSettings(size_t index, size_t count, float radius, float transparency) {
+	if (!originSettingsPane)
+		return;
+
+	originSettingsPane->Show(true);
+	originSettingsPane->Collapse(false);
+	if (originSelectedLabel)
+		originSelectedLabel->SetLabel(wxString::Format("Origin %lu of %lu", static_cast<unsigned long>(index), static_cast<unsigned long>(count)));
+	UpdateOriginRadius(radius);
+	if (originTransparencySlider) {
+		int value = static_cast<int>(transparency * 100.0f + 0.5f);
+		originTransparencySlider->SetValue(std::clamp(value, 0, 100));
+	}
+	UpdateToolScrollLayout();
+}
+
+void OutfitStudioFrame::UpdateOriginRadius(float radius) {
+	if (originRadiusCtrl)
+		originRadiusCtrl->ChangeValue(wxString::Format("%.3f", radius));
+}
+
+void OutfitStudioFrame::HideOriginSettings() {
+	if (!originSettingsPane)
+		return;
+	originSettingsPane->Collapse(true);
+	originSettingsPane->Show(false);
+	UpdateToolScrollLayout();
 }
 
 void OutfitStudioFrame::OnSelectTool(wxCommandEvent& event) {
