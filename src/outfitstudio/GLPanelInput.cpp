@@ -317,7 +317,10 @@ void wxGLPanel::OnMouseMove(wxMouseEvent& event) {
 
 	if (lbuttonDown || isMovingVertex || isSlidingEdge) {
 		isLDragging = true;
-		if (isPhysicsGrabbing) {
+		if (isAdjustingPivotAnchorRadius) {
+			UpdatePivotAnchorRadius(event.GetPosition());
+		}
+		else if (isPhysicsGrabbing) {
 			UpdatePhysicsGrab(event.GetPosition());
 		}
 		else if (isTransforming) {
@@ -489,6 +492,11 @@ void wxGLPanel::OnLeftDown(wxMouseEvent& event) {
 		return;
 	}
 
+	// Committed anchors are interactive only after Enter ends vertex-picking mode.
+	// During capture, the same clicks add/remove anchor vertices instead.
+	if (StartPivotAnchorInteraction(event.GetPosition()))
+		return;
+
 	// A grab feeds the running simulation and never touches the mesh data, so
 	// while it is armed it takes the click ahead of the editing tools. Missing
 	// the simulated mesh leaves the click to them as if it were not.
@@ -599,6 +607,22 @@ void wxGLPanel::OnLeftUp(wxMouseEvent& event) {
 		return;
 	}
 
+	if (isAdjustingPivotAnchorRadius) {
+		EndPivotAnchorRadiusDrag();
+		lbuttonDown = false;
+		isLDragging = false;
+		gls.RenderOneFrame();
+		return;
+	}
+
+	if (isSelectingPivotAnchor) {
+		isSelectingPivotAnchor = false;
+		lbuttonDown = false;
+		isLDragging = false;
+		gls.RenderOneFrame();
+		return;
+	}
+
 	// OnLeftDown bails out during playback, so none of the edit states below can
 	// be set; only the click-to-select path would still run, and it would pick
 	// against the mesh BVHs that playback leaves stale.
@@ -675,6 +699,9 @@ void wxGLPanel::OnCaptureLost(wxMouseCaptureLostEvent& WXUNUSED(event)) {
 		isCapturingPivotAnchor = false;
 		lbuttonDown = false;
 	}
+	if (isAdjustingPivotAnchorRadius)
+		EndPivotAnchorRadiusDrag();
+	isSelectingPivotAnchor = false;
 	if (isPhysicsGrabbing)
 		EndPhysicsGrab();
 
