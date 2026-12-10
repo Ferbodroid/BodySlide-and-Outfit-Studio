@@ -102,6 +102,8 @@ wxBEGIN_EVENT_TABLE(OutfitStudioFrame, wxFrame)
 	EVT_MENU(XRCID("fileAbout"), OutfitStudioFrame::OnAbout)
 	EVT_MENU(XRCID("editPivotAnchors"), OutfitStudioFrame::OnEditPivotAnchors)
 	EVT_MENU(XRCID("editClearPivotAnchors"), OutfitStudioFrame::OnClearPivotAnchors)
+	EVT_MENU(XRCID("btnEditPivotAnchors"), OutfitStudioFrame::OnEditPivotAnchors)
+	EVT_MENU(XRCID("btnClearPivotAnchors"), OutfitStudioFrame::OnClearPivotAnchors)
 
 	EVT_MENU(wxID_ANY, OutfitStudioFrame::OnMenuItem)
 	EVT_MENU(XRCID("packProjects"), OutfitStudioFrame::OnPackProjects)
@@ -120,6 +122,7 @@ wxBEGIN_EVENT_TABLE(OutfitStudioFrame, wxFrame)
 	EVT_MENU(XRCID("fileUnload"), OutfitStudioFrame::OnUnloadProject)
 
 	EVT_COLLAPSIBLEPANE_CHANGED(XRCID("masksPane"), OutfitStudioFrame::OnPaneCollapse)
+	EVT_COLLAPSIBLEPANE_CHANGED(XRCID("originSettingsPane"), OutfitStudioFrame::OnPaneCollapse)
 	EVT_COMBOBOX(XRCID("cMaskName"), OutfitStudioFrame::OnSelectMask)
 	EVT_BUTTON(XRCID("saveMask"), OutfitStudioFrame::OnSaveMask)
 	EVT_BUTTON(XRCID("deleteMask"), OutfitStudioFrame::OnDeleteMask)
@@ -497,6 +500,32 @@ OutfitStudioFrame::OutfitStudioFrame(const wxPoint& pos, const wxSize& size) {
 	animationPane = dynamic_cast<wxCollapsiblePane*>(FindWindowByName("animationPane"));
 	notesPane = dynamic_cast<wxCollapsiblePane*>(FindWindowByName("notesPane"));
 	projectNotes = (wxTextCtrl*)FindWindowByName("projectNotes");
+	originSettingsPane = dynamic_cast<wxCollapsiblePane*>(FindWindowByName("originSettingsPane"));
+	originSelectedLabel = dynamic_cast<wxStaticText*>(FindWindowByName("originSelectedLabel"));
+	originRadiusCtrl = dynamic_cast<wxTextCtrl*>(FindWindowByName("originRadiusCtrl"));
+	originTransparencySlider = dynamic_cast<wxSlider*>(FindWindowByName("originTransparencySlider"));
+	if (originSettingsPane)
+		originSettingsPane->Show(false);
+	if (originRadiusCtrl) {
+		originRadiusCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
+			if (!glView || !originRadiusCtrl)
+				return;
+			double radius = 0.0;
+			if (!originRadiusCtrl->GetValue().ToDouble(&radius))
+				return;
+			if (radius < 0.0)
+				radius = 0.0;
+			if (radius > 1000.0)
+				radius = 1000.0;
+			glView->SetSelectedPivotAnchorRadius(static_cast<float>(radius));
+		});
+	}
+	if (originTransparencySlider) {
+		originTransparencySlider->Bind(wxEVT_SLIDER, [this](wxCommandEvent& event) {
+			if (glView)
+				glView->SetPivotMarkerTransparency(static_cast<float>(event.GetInt()) / 100.0f);
+		});
+	}
 
 	if (meshTabButton) {
 		meshTabButton->SetCheck();
