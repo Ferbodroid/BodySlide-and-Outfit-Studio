@@ -378,7 +378,8 @@ void OutfitStudioFrame::OnClearPivotAnchors(wxCommandEvent& WXUNUSED(event)) {
 
 void OutfitStudioFrame::UpdatePivotAnchorTools(bool editing, bool committed) {
 	const bool active = editing || committed;
-	const bool canEdit = project && (currentTabButton == meshTabButton || currentTabButton == lightsTabButton);
+	const bool hasProjectShapes = project && project->GetWorkNif() && !project->GetWorkNif()->GetShapes().empty();
+	const bool canEdit = hasProjectShapes && (currentTabButton == meshTabButton || currentTabButton == lightsTabButton);
 	const bool canClear = canEdit && active;
 	if (menuBar) {
 		menuBar->Check(XRCID("editPivotAnchors"), active);
