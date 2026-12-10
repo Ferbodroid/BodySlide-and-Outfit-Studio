@@ -78,6 +78,12 @@ public:
 	nifly::Vector3 center; // Center point for a transform.
 };
 
+// A model-space region in which a transform gizmo affects selected mesh vertices.
+struct TweakBrushInfluenceOrigin {
+	nifly::Vector3 position;
+	float radius = 0.0f;
+};
+
 class TweakBrushMeshCache {
 public:
 	std::vector<int> cachedPoints;
@@ -368,6 +374,8 @@ public:
 class TB_XForm : public TweakBrush {
 	TweakPickInfo pick;
 	int xformType = 0; // 0 = Move, 1 = Rotate, 2 = Scale, 3 = Uniform Scale
+	std::vector<TweakBrushInfluenceOrigin> influenceOrigins;
+	bool useInfluenceOrigins = false;
 
 public:
 	TB_XForm();
@@ -380,6 +388,14 @@ public:
 	void GetWorkingPlane(nifly::Vector3& outPlaneNormal, float& outPlaneDist);
 	int CachedPointIndex(Mesh*, int query) { return query; }
 	void SetXFormType(int type) { xformType = type; }
+	void SetInfluenceOrigins(const std::vector<TweakBrushInfluenceOrigin>& origins) {
+		influenceOrigins = origins;
+		useInfluenceOrigins = true;
+	}
+	void ClearInfluenceOrigins() {
+		influenceOrigins.clear();
+		useInfluenceOrigins = false;
+	}
 
 	virtual void strokeInit(const std::vector<Mesh*>&, TweakPickInfo&, UndoStateProject&);
 	virtual bool queryPoints(
