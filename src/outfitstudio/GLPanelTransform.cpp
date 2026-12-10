@@ -18,6 +18,7 @@ See the included LICENSE file
 #include <iterator>
 #include <sstream>
 #include <algorithm>
+#include <limits>
 
 using namespace nifly;
 
@@ -104,6 +105,22 @@ bool wxGLPanel::StartTransform(const wxPoint& screenPos) {
 	translateBrush.setMirror(!nodesMode && !bonesMode && GetToolOptionXMirror());
 
 	if (!nodesMode && !bonesMode) {
+		std::vector<TweakBrushInfluenceOrigin> influenceOrigins;
+		influenceOrigins.reserve(attachedPivotAnchors.size());
+		for (const auto& anchor : attachedPivotAnchors) {
+			Mesh* anchorMesh = gls.GetMesh(anchor.shapeName);
+			if (!anchorMesh || anchor.vertexIndex < 0 || anchor.vertexIndex >= anchorMesh->nVerts)
+				continue;
+			influenceOrigins.push_back({
+				anchorMesh->TransformPosMeshToModel(anchorMesh->verts[anchor.vertexIndex]),
+				anchor.radius
+			});
+		}
+		if (attachedPivotAnchors.empty())
+			translateBrush.ClearInfluenceOrigins();
+		else
+			translateBrush.SetInfluenceOrigins(influenceOrigins);
+
 		activeStroke = std::make_unique<TweakStroke>(gls.GetActiveMeshes(), &translateBrush, *os->editor.undoHistory.PushState());
 
 		if (os->editor.bEditSlider) {
@@ -421,6 +438,7 @@ void wxGLPanel::EndTransform() {
 	ShowTransformTool();
 	os->UpdateUndoTools();
 	translateBrush.setMirror(false);
+	translateBrush.ClearInfluenceOrigins();
 }
 
 bool wxGLPanel::StartPivotPosition(const wxPoint& screenPos) {
@@ -652,23 +670,53 @@ bool wxGLPanel::ResolveAttachedPivotCenter(Vector3& center) {
 }
 
 void wxGLPanel::ClearAttachedPivotMarkers() {
-	for (size_t i = 0; i < attachedPivotMarkerCount; ++i)
+	for (size_t i = 0; i < attachedPivotMarkerCount; ++i) {
 		gls.DeleteOverlay("AttachedPivotAnchor_" + std::to_string(i));
+		gls.DeleteOverlay("AttachedPivotAnchorRadius_" + std::to_string(i));
+	}
 	attachedPivotMarkerCount = 0;
 	gls.DeleteOverlay("AttachedPivotCenter");
 }
 
 void wxGLPanel::UpdateAttachedPivotMarkers(const Vector3& center) {
 	const auto& anchors = pivotAnchorCaptureActive ? pendingPivotAnchors : attachedPivotAnchors;
+	const float markerAlpha = 1.0f - pivotMarkerTransparency;
 	for (size_t i = 0; i < anchors.size(); ++i) {
 		Mesh* mesh = gls.GetMesh(anchors[i].shapeName);
 		if (!mesh || anchors[i].vertexIndex < 0 || anchors[i].vertexIndex >= mesh->nVerts)
 			continue;
-		Vector3 pos = mesh->TransformPosMeshToModel(mesh->verts[anchors[i].vertexIndex]);
-		gls.AddVis3dSphere(pos, 0.035f, Vector3(0.2f, 0.85f, 1.0f), "AttachedPivotAnchor_" + std::to_string(i));
+
+		const Vector3 pos = mesh->TransformPosMeshToModel(mesh->verts[anchors[i].vertexIndex]);
+		Vector3 normal(0.0f, 0.0f, 1.0f);
+		if (mesh->norms) {
+			normal = mesh->TransformDirMeshToModel(mesh->norms[anchors[i].vertexIndex]);
+			const float normalLength = normal.length();
+			if (normalLength > EPSILON)
+				normal /= normalLength;
+			else
+				normal = Vector3(0.0f, 0.0f, 1.0f);
+		}
+
+		Mesh* marker = gls.AddVis3dSphere(pos, 0.035f, Vector3(0.2f, 0.85f, 1.0f), "AttachedPivotAnchor_" + std::to_string(i));
+		if (marker)
+			marker->prop.alpha = markerAlpha;
+
+		const std::string radiusName = "AttachedPivotAnchorRadius_" + std::to_string(i);
+		if (anchors[i].radius > EPSILON) {
+			const float ringThickness = std::max(0.004f, anchors[i].radius * 0.015f);
+			Mesh* radiusRing = gls.AddVis3dRing(pos, normal, anchors[i].radius, ringThickness, Vector3(0.2f, 0.85f, 1.0f), radiusName);
+			if (radiusRing)
+				radiusRing->prop.alpha = markerAlpha;
+		}
+		else {
+			gls.DeleteOverlay(radiusName);
+		}
 		attachedPivotMarkerCount = i + 1;
 	}
-	gls.AddVis3dSphere(center, 0.075f, Vector3(1.0f, 0.65f, 0.1f), "AttachedPivotCenter");
+
+	Mesh* centerMarker = gls.AddVis3dSphere(center, 0.075f, Vector3(1.0f, 0.65f, 0.1f), "AttachedPivotCenter");
+	if (centerMarker)
+		centerMarker->prop.alpha = markerAlpha;
 }
 
 void wxGLPanel::UpdateAttachedPivot() {
@@ -703,6 +751,133 @@ void wxGLPanel::UpdateAttachedPivot() {
 	}
 
 	gls.RenderOneFrame();
+}
+
+void wxGLPanel::SetSelectedPivotAnchorRadius(float radius) {
+	if (pivotAnchorCaptureActive || selectedPivotAnchorIndex < 0 || selectedPivotAnchorIndex >= static_cast<int>(attachedPivotAnchors.size()))
+		return;
+
+	attachedPivotAnchors[selectedPivotAnchorIndex].radius = std::clamp(radius, 0.0f, 1000.0f);
+	UpdateAttachedPivot();
+	if (os)
+		os->UpdateOriginRadius(attachedPivotAnchors[selectedPivotAnchorIndex].radius);
+}
+
+void wxGLPanel::SetPivotMarkerTransparency(float transparency) {
+	pivotMarkerTransparency = std::clamp(transparency, 0.0f, 1.0f);
+	UpdateAttachedPivot();
+}
+
+bool wxGLPanel::StartPivotAnchorInteraction(const wxPoint& screenPos) {
+	if (pivotAnchorCaptureActive || attachedPivotAnchors.empty() || !os)
+		return false;
+
+	float bestDistance = std::numeric_limits<float>::max();
+	int bestIndex = -1;
+	bool hitRadius = false;
+	Vector3 bestPosition;
+	Vector3 bestNormal(0.0f, 0.0f, 1.0f);
+
+	for (size_t i = 0; i < attachedPivotAnchors.size(); ++i) {
+		const PivotAnchor& anchor = attachedPivotAnchors[i];
+		Mesh* mesh = gls.GetMesh(anchor.shapeName);
+		if (!mesh || !mesh->bVisible || anchor.vertexIndex < 0 || anchor.vertexIndex >= mesh->nVerts)
+			continue;
+
+		const Vector3 position = mesh->TransformPosMeshToModel(mesh->verts[anchor.vertexIndex]);
+		Vector3 normal(0.0f, 0.0f, 1.0f);
+		if (mesh->norms) {
+			normal = mesh->TransformDirMeshToModel(mesh->norms[anchor.vertexIndex]);
+			const float normalLength = normal.length();
+			if (normalLength > EPSILON)
+				normal /= normalLength;
+			else
+				normal = Vector3(0.0f, 0.0f, 1.0f);
+		}
+
+		float markerX = 0.0f;
+		float markerY = 0.0f;
+		if (!gls.ProjectPointToViewport(position, markerX, markerY))
+			continue;
+
+		const float markerDistance = std::hypot(static_cast<float>(screenPos.x) - markerX, static_cast<float>(screenPos.y) - markerY);
+		if (markerDistance <= 10.0f && markerDistance < bestDistance) {
+			bestDistance = markerDistance;
+			bestIndex = static_cast<int>(i);
+			hitRadius = false;
+			bestPosition = position;
+			bestNormal = normal;
+		}
+
+		if (anchor.radius <= EPSILON)
+			continue;
+
+		const Vector3 reference = std::fabs(normal.z) < 0.9f ? Vector3(0.0f, 0.0f, 1.0f) : Vector3(0.0f, 1.0f, 0.0f);
+		Vector3 tangent = normal.cross(reference);
+		const float tangentLength = tangent.length();
+		if (tangentLength <= EPSILON)
+			continue;
+		tangent /= tangentLength;
+		Vector3 bitangent = normal.cross(tangent);
+		const float bitangentLength = bitangent.length();
+		if (bitangentLength <= EPSILON)
+			continue;
+		bitangent /= bitangentLength;
+
+		float ringDistance = std::numeric_limits<float>::max();
+		for (int sample = 0; sample < 48; ++sample) {
+			const float angle = 2.0f * PI * static_cast<float>(sample) / 48.0f;
+			const Vector3 ringPoint = position + tangent * (std::cos(angle) * anchor.radius) + bitangent * (std::sin(angle) * anchor.radius);
+			float ringX = 0.0f;
+			float ringY = 0.0f;
+			if (!gls.ProjectPointToViewport(ringPoint, ringX, ringY))
+				continue;
+			ringDistance = std::min(ringDistance, std::hypot(static_cast<float>(screenPos.x) - ringX, static_cast<float>(screenPos.y) - ringY));
+		}
+
+		if (ringDistance <= 7.0f && ringDistance < bestDistance) {
+			bestDistance = ringDistance;
+			bestIndex = static_cast<int>(i);
+			hitRadius = true;
+			bestPosition = position;
+			bestNormal = normal;
+		}
+	}
+
+	if (bestIndex < 0)
+		return false;
+
+	selectedPivotAnchorIndex = bestIndex;
+	os->ShowOriginSettings(static_cast<size_t>(bestIndex + 1), attachedPivotAnchors.size(), attachedPivotAnchors[bestIndex].radius, pivotMarkerTransparency);
+
+	if (hitRadius) {
+		pivotAnchorRadiusDragOrigin = bestPosition;
+		pivotAnchorRadiusDragNormal = bestNormal;
+		pivotAnchorRadiusDragPlaneDist = bestPosition.dot(bestNormal);
+		isAdjustingPivotAnchorRadius = true;
+		UpdatePivotAnchorRadius(screenPos);
+	}
+	else {
+		isSelectingPivotAnchor = true;
+	}
+	return true;
+}
+
+void wxGLPanel::UpdatePivotAnchorRadius(const wxPoint& screenPos) {
+	if (!isAdjustingPivotAnchorRadius || selectedPivotAnchorIndex < 0 || selectedPivotAnchorIndex >= static_cast<int>(attachedPivotAnchors.size()))
+		return;
+
+	Vector3 point;
+	if (!gls.CollidePlane(screenPos.x, screenPos.y, point, pivotAnchorRadiusDragNormal, pivotAnchorRadiusDragPlaneDist))
+		return;
+
+	SetSelectedPivotAnchorRadius(pivotAnchorRadiusDragOrigin.DistanceTo(point));
+}
+
+void wxGLPanel::EndPivotAnchorRadiusDrag() {
+	isAdjustingPivotAnchorRadius = false;
+	if (selectedPivotAnchorIndex >= 0 && selectedPivotAnchorIndex < static_cast<int>(attachedPivotAnchors.size()) && os)
+		os->UpdateOriginRadius(attachedPivotAnchors[selectedPivotAnchorIndex].radius);
 }
 
 void wxGLPanel::BeginAttachedPivotUpdate() {
@@ -744,8 +919,15 @@ void wxGLPanel::ClearAttachedPivot() {
 	attachedPivotAnchors.clear();
 	pendingPivotAnchors.clear();
 	pivotAnchorCaptureActive = false;
-	attachedPivotDirty = false;
 	isCapturingPivotAnchor = false;
+	isSelectingPivotAnchor = false;
+	isAdjustingPivotAnchorRadius = false;
+	selectedPivotAnchorIndex = -1;
+	attachedPivotDirty = false;
+	if (os) {
+		os->UpdatePivotAnchorTools(false, false);
+		os->HideOriginSettings();
+	}
 }
 
 void wxGLPanel::InvalidatePivotAnchorsForShape(const std::string& shapeName) {
@@ -768,7 +950,12 @@ void wxGLPanel::CancelPivotAnchorCapture() {
 		return;
 	pivotAnchorCaptureActive = false;
 	pendingPivotAnchors.clear();
+	selectedPivotAnchorIndex = -1;
 	UpdateAttachedPivot();
+	if (os) {
+		os->UpdatePivotAnchorTools(false, !attachedPivotAnchors.empty());
+		os->HideOriginSettings();
+	}
 }
 
 void wxGLPanel::BeginPivotAnchorCapture() {
@@ -776,6 +963,9 @@ void wxGLPanel::BeginPivotAnchorCapture() {
 		return;
 	pendingPivotAnchors = attachedPivotAnchors;
 	pivotAnchorCaptureActive = true;
+	selectedPivotAnchorIndex = -1;
+	os->HideOriginSettings();
+	os->UpdatePivotAnchorTools(true, false);
 	SetFocus();
 	UpdateAttachedPivot();
 }
@@ -810,7 +1000,10 @@ void wxGLPanel::CommitPivotAnchorCapture() {
 	attachedPivotAnchors = pendingPivotAnchors;
 	pendingPivotAnchors.clear();
 	pivotAnchorCaptureActive = false;
+	selectedPivotAnchorIndex = -1;
 	UpdateAttachedPivot();
+	if (os)
+		os->UpdatePivotAnchorTools(false, true);
 }
 
 void wxGLPanel::UpdateTransformTool() {
