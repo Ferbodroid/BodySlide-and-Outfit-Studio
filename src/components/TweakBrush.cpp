@@ -1249,10 +1249,27 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 	}
 
 	TweakBrushMeshCache* meshCache = &cache[m];
+	auto isInfluenced = [this, m](const Vector3& startMesh) {
+		if (!useInfluenceOrigins)
+			return true;
+
+		const Vector3 startModel = m->TransformPosMeshToModel(startMesh);
+		for (const auto& origin : influenceOrigins) {
+			// A zero radius deliberately disables this origin, including its anchor vertex.
+			if (origin.radius > EPSILON && startModel.DistanceTo(origin.position) <= origin.radius)
+				return true;
+		}
+		return false;
+	};
+
 	if (!bMirror) {
 		// Preserve the existing non-mirrored transform path exactly.
 		for (int p = 0; p < meshCache->nCachedPoints; p++) {
 			Vector3 vs = startState[p];
+			if (!isInfluenced(vs)) {
+				endState[p] = m->verts[p] = vs;
+				continue;
+			}
 			Vector3 ve = xform * vs;
 			ve -= vs;
 
@@ -1280,6 +1297,10 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 
 		for (int p = 0; p < meshCache->nCachedPoints; p++) {
 			const Vector3 startMesh = startState[p];
+			if (!isInfluenced(startMesh)) {
+				endState[p] = m->verts[p] = startMesh;
+				continue;
+			}
 			const Vector3 startModel = m->TransformPosMeshToModel(startMesh);
 
 			const Vector3 directModel = m->TransformPosMeshToModel(xform * startMesh);
