@@ -576,6 +576,13 @@ void OutfitStudioFrame::EnableStandardTools() {
 void OutfitStudioFrame::ShowTab(wxStateButton* tab, wxWindow* panel) {
 	currentTabButton = tab;
 
+	const bool pivotAnchorTab = tab == meshTabButton || tab == lightsTabButton;
+	if (!pivotAnchorTab) {
+		if (glView && glView->IsPivotAnchorCaptureActive())
+			glView->CancelPivotAnchorCapture();
+		HideOriginSettings();
+	}
+
 	for (wxWindow* other : std::initializer_list<wxWindow*>{outfitShapes, outfitBones, colorSettings, segPartEditor->GetSegmentTree(), segPartEditor->GetPartitionTree(), lightSettings})
 		if (other != panel)
 			other->Hide();
