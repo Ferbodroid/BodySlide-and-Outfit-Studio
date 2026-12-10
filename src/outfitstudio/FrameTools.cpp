@@ -25,13 +25,14 @@ using namespace nifly;
 void OutfitStudioFrame::SelectTool(ToolID tool) {
 	UpdateEdgeSlideToolOptionsUI(tool);
 
-	if (tool == ToolID::Select) {
+	if (tool == ToolID::Select || tool == ToolID::OriginRadius) {
 		glView->SetEditMode(false);
 		glView->SetBrushMode(false);
 		glView->SetActiveTool(tool);
 
-		menuBar->Check(XRCID("btnSelect"), true);
-		toolBarH->ToggleTool(XRCID("btnSelect"), true);
+		const int id = tool == ToolID::Select ? XRCID("btnSelect") : XRCID("btnOriginRadius");
+		menuBar->Check(id, true);
+		toolBarH->ToggleTool(id, true);
 
 		ReEnableToolOptionsUI();
 		ReToggleToolOptionsUI();
@@ -346,6 +347,7 @@ void OutfitStudioFrame::CheckBrushBounds() {
 // The tool each tool button selects
 static const std::pair<const char*, ToolID> ToolButtons[] = {
 	{"btnSelect", ToolID::Select},
+	{"btnOriginRadius", ToolID::OriginRadius},
 	{"btnTransform", ToolID::Transform},
 	{"btnPivot", ToolID::Pivot},
 	{"btnVertexEdit", ToolID::VertexEdit},
@@ -386,7 +388,13 @@ void OutfitStudioFrame::UpdatePivotAnchorTools(bool editing, bool committed) {
 	const bool hasProjectShapes = project && project->GetWorkNif() && !project->GetWorkNif()->GetShapes().empty();
 	const bool canEdit = hasProjectShapes && (currentTabButton == meshTabButton || currentTabButton == lightsTabButton);
 	const bool canClear = canEdit && active;
+	const bool canEditRadius = canEdit && committed && glView && glView->UsesIndividualOrigins();
+	if (!canEditRadius && glView && glView->GetActiveTool() == ToolID::OriginRadius)
+		SelectTool(ToolID::Select);
+	if (toolBarH)
+		toolBarH->EnableTool(XRCID("btnOriginRadius"), canEditRadius);
 	if (menuBar) {
+		menuBar->Enable(XRCID("btnOriginRadius"), canEditRadius);
 		menuBar->Check(XRCID("editPivotAnchors"), active);
 		menuBar->Enable(XRCID("editPivotAnchors"), canEdit);
 		menuBar->Enable(XRCID("editClearPivotAnchors"), canClear);

@@ -214,6 +214,7 @@ wxBEGIN_EVENT_TABLE(OutfitStudioFrame, wxFrame)
 	EVT_MENU(XRCID("btnEdgeSlide"), OutfitStudioFrame::OnToolOptionEdgeSlide)
 
 	EVT_MENU(XRCID("btnSelect"), OutfitStudioFrame::OnSelectTool)
+	EVT_MENU(XRCID("btnOriginRadius"), OutfitStudioFrame::OnSelectTool)
 	EVT_MENU(XRCID("btnTransform"), OutfitStudioFrame::OnSelectTool)
 	EVT_MENU(XRCID("btnPivot"), OutfitStudioFrame::OnSelectTool)
 	EVT_MENU(XRCID("btnVertexEdit"), OutfitStudioFrame::OnSelectTool)

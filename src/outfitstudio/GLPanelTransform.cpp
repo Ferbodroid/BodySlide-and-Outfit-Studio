@@ -756,6 +756,7 @@ void wxGLPanel::UpdateAttachedPivot() {
 
 void wxGLPanel::SetIndividualOrigins(bool enabled) {
 	individualOrigins = enabled;
+	os->UpdatePivotAnchorTools(pivotAnchorCaptureActive, !pivotAnchorCaptureActive && HasPivotAnchors());
 	isSelectingPivotAnchor = false;
 	isAdjustingPivotAnchorRadius = false;
 	selectedPivotAnchorIndex = -1;

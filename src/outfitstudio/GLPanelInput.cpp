@@ -495,6 +495,11 @@ void wxGLPanel::OnLeftDown(wxMouseEvent& event) {
 		return;
 	}
 
+	if (activeTool == ToolID::OriginRadius) {
+		StartPivotAnchorInteraction(event.GetPosition());
+		return;
+	}
+
 	// A grab feeds the running simulation and never touches the mesh data, so
 	// while it is armed it takes the click ahead of the editing tools. Missing
 	// the simulated mesh leaves the click to them as if it were not.
@@ -523,11 +528,6 @@ void wxGLPanel::OnLeftDown(wxMouseEvent& event) {
 			return;
 		}
 	}
-
-	// Committed anchors are interactive only after Enter ends vertex-picking mode.
-	// During capture, the same clicks add/remove anchor vertices instead.
-	if (StartPivotAnchorInteraction(event.GetPosition()))
-		return;
 
 	// A click on a shown bone selects it instead of using the active tool.
 	// Ctrl adds it to or removes it from the selection.

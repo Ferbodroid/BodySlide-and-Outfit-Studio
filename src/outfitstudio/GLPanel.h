@@ -67,6 +67,7 @@ public:
 	void ClearPivotAnchors();
 	void CancelPivotAnchorCapture();
 	bool IsPivotAnchorCaptureActive() const { return pivotAnchorCaptureActive; }
+	bool UsesIndividualOrigins() const { return individualOrigins; }
 	bool HasPivotAnchors() const { return !attachedPivotAnchors.empty(); }
 	void SetSelectedPivotAnchorRadius(float radius);
 	void SetPivotMarkerTransparency(float transparency);

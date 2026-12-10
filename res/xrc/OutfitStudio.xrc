@@ -55,6 +55,14 @@
 						<radio>1</radio>
 						<checked>1</checked>
 					</object>
+					<object class="tool" name="btnOriginRadius">
+						<label>Origin Radius</label>
+						<tooltip>Click a committed cyan origin to set its radius, or drag its radius ring.</tooltip>
+						<bitmap default_size="24,24">$(AppDir)\res\images\PivotAnchorsCommitted.svg</bitmap>
+						<bitmap2 default_size="24,24">$(AppDir)\res\images\PivotAnchors_d.svg</bitmap2>
+						<radio>1</radio>
+						<disabled>1</disabled>
+					</object>
 					<object class="tool" name="btnMaskBrush">
 						<label>Mask</label>
 						<tooltip>Mask vertices to prevent them from being transformed.\nHold down the ALT key to remove masking.</tooltip>
@@ -2912,6 +2920,11 @@
 				<object class="wxMenuItem" name="btnSelect">
 					<label>Select</label>
 					<help>Navigate and select meshes (or vertices in vertex mode).</help>
+					<radio>1</radio>
+				</object>
+				<object class="wxMenuItem" name="btnOriginRadius">
+					<label>Origin Radius</label>
+					<help>Click a committed cyan origin to set its radius, or drag its radius ring.</help>
 					<radio>1</radio>
 				</object>
 				<object class="wxMenuItem" name="btnMaskBrush">
