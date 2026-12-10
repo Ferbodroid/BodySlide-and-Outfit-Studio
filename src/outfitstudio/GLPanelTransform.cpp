@@ -782,7 +782,7 @@ bool wxGLPanel::StartPivotAnchorInteraction(const wxPoint& screenPos) {
 	for (size_t i = 0; i < attachedPivotAnchors.size(); ++i) {
 		const PivotAnchor& anchor = attachedPivotAnchors[i];
 		Mesh* mesh = gls.GetMesh(anchor.shapeName);
-		if (!mesh || !mesh->bVisible || anchor.vertexIndex < 0 || anchor.vertexIndex >= mesh->nVerts)
+		if (!mesh || anchor.vertexIndex < 0 || anchor.vertexIndex >= mesh->nVerts)
 			continue;
 
 		const Vector3 position = mesh->TransformPosMeshToModel(mesh->verts[anchor.vertexIndex]);
