@@ -441,7 +441,9 @@ static bool IsMenuOnlyTool(const char* name) {
 }
 
 static bool IsVerticalToolBarTool(const char* name) {
-	return strcmp(name, "btnTransform") == 0 || strcmp(name, "btnPivot") == 0 || strcmp(name, "btnVertexEdit") == 0;
+	return strcmp(name, "btnTransform") == 0 || strcmp(name, "btnPivot") == 0
+		|| strcmp(name, "btnEditPivotAnchors") == 0 || strcmp(name, "btnClearPivotAnchors") == 0
+		|| strcmp(name, "btnVertexEdit") == 0;
 }
 
 void OutfitStudioFrame::EnableTools(std::initializer_list<const char*> names, bool enable) {
@@ -551,6 +553,8 @@ void OutfitStudioFrame::EnableStandardTools() {
 	CheckTool("btnInflateBrush");
 	EnableTools({"btnTransform",
 				 "btnPivot",
+				 "btnEditPivotAnchors",
+				 "btnClearPivotAnchors",
 				 "btnVertexEdit",
 				 "btnInflateBrush",
 				 "btnDeflateBrush",
