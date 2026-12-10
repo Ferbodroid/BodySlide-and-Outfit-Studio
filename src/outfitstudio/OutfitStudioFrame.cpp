@@ -507,7 +507,7 @@ OutfitStudioFrame::OutfitStudioFrame(const wxPoint& pos, const wxSize& size) {
 	if (originSettingsPane)
 		originSettingsPane->Show(false);
 	if (originRadiusCtrl) {
-		originRadiusCtrl->Bind(wxEVT_TEXT, [this](wxCommandEvent&) {
+		auto applyOriginRadius = [this]() {
 			if (!glView || !originRadiusCtrl)
 				return;
 			double radius = 0.0;
@@ -518,6 +518,11 @@ OutfitStudioFrame::OutfitStudioFrame(const wxPoint& pos, const wxSize& size) {
 			if (radius > 1000.0)
 				radius = 1000.0;
 			glView->SetSelectedPivotAnchorRadius(static_cast<float>(radius));
+		};
+		originRadiusCtrl->Bind(wxEVT_TEXT_ENTER, [applyOriginRadius](wxCommandEvent&) { applyOriginRadius(); });
+		originRadiusCtrl->Bind(wxEVT_KILL_FOCUS, [applyOriginRadius](wxFocusEvent& event) {
+			applyOriginRadius();
+			event.Skip();
 		});
 	}
 	if (originTransparencySlider) {
