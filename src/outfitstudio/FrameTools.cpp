@@ -367,6 +367,8 @@ void OutfitStudioFrame::OnEditPivotAnchors(wxCommandEvent& WXUNUSED(event)) {
 		glView->CancelPivotAnchorCapture();
 	else
 		glView->BeginPivotAnchorCapture();
+
+	UpdatePivotAnchorTools(glView->IsPivotAnchorCaptureActive(), !glView->IsPivotAnchorCaptureActive() && glView->HasPivotAnchors());
 }
 
 void OutfitStudioFrame::OnClearPivotAnchors(wxCommandEvent& WXUNUSED(event)) {
