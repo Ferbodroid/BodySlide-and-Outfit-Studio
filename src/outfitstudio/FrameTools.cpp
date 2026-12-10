@@ -404,7 +404,11 @@ void OutfitStudioFrame::ShowOriginSettings(size_t index, size_t count, float rad
 	UpdateOriginRadius(radius);
 	if (originTransparencySlider) {
 		int value = static_cast<int>(transparency * 100.0f + 0.5f);
-		originTransparencySlider->SetValue(std::clamp(value, 0, 100));
+		if (value < 0)
+			value = 0;
+		if (value > 100)
+			value = 100;
+		originTransparencySlider->SetValue(value);
 	}
 	UpdateToolScrollLayout();
 }
