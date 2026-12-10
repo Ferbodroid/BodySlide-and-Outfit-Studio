@@ -760,7 +760,7 @@ void wxGLPanel::SetSelectedPivotAnchorRadius(float radius) {
 	const float newRadius = std::clamp(radius, 0.0f, 1000.0f);
 	attachedPivotAnchors[selectedPivotAnchorIndex].radius = newRadius;
 	UpdateAttachedPivot();
-	if (os)
+	if (os && selectedPivotAnchorIndex >= 0 && selectedPivotAnchorIndex < static_cast<int>(attachedPivotAnchors.size()))
 		os->UpdateOriginRadius(newRadius);
 }
 
