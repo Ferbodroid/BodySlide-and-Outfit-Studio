@@ -391,8 +391,15 @@ void OutfitStudioFrame::UpdatePivotAnchorTools(bool editing, bool committed) {
 
 		const char* iconName = editing ? "PivotAnchorsEditing.svg" : (committed ? "PivotAnchorsCommitted.svg" : "PivotAnchors.svg");
 		wxBitmap icon(wxString::FromUTF8(Config["AppDir"]) + "/res/images/" + iconName, wxBITMAP_TYPE_ANY);
+		wxBitmap disabledIcon;
+		if (committed)
+			disabledIcon = icon;
+		else
+			disabledIcon = wxBitmap(wxString::FromUTF8(Config["AppDir"]) + "/res/images/PivotAnchors_d.svg", wxBITMAP_TYPE_ANY);
 		if (icon.IsOk())
 			toolBarV->SetToolNormalBitmap(editId, icon);
+		if (disabledIcon.IsOk())
+			toolBarV->SetToolDisabledBitmap(editId, disabledIcon);
 		toolBarV->Realize();
 	}
 }
