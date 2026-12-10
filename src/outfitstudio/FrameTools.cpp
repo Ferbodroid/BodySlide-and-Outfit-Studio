@@ -376,14 +376,18 @@ void OutfitStudioFrame::OnClearPivotAnchors(wxCommandEvent& WXUNUSED(event)) {
 
 void OutfitStudioFrame::UpdatePivotAnchorTools(bool editing, bool committed) {
 	const bool active = editing || committed;
+	const bool canEdit = project && (currentTabButton == meshTabButton || currentTabButton == lightsTabButton);
+	const bool canClear = canEdit && active;
 	if (menuBar) {
 		menuBar->Check(XRCID("editPivotAnchors"), active);
-		menuBar->Enable(XRCID("editClearPivotAnchors"), active);
+		menuBar->Enable(XRCID("editPivotAnchors"), canEdit);
+		menuBar->Enable(XRCID("editClearPivotAnchors"), canClear);
 	}
 	if (toolBarV) {
 		const int editId = XRCID("btnEditPivotAnchors");
 		toolBarV->ToggleTool(editId, active);
-		toolBarV->EnableTool(XRCID("btnClearPivotAnchors"), active);
+		toolBarV->EnableTool(editId, canEdit);
+		toolBarV->EnableTool(XRCID("btnClearPivotAnchors"), canClear);
 
 		const char* iconName = editing ? "PivotAnchorsEditing.svg" : (committed ? "PivotAnchorsCommitted.svg" : "PivotAnchors.svg");
 		wxBitmap icon(wxString::FromUTF8(Config["AppDir"]) + "/res/images/" + iconName, wxBITMAP_TYPE_ANY);
