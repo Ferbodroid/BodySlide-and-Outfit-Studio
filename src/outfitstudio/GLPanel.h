@@ -433,7 +433,7 @@ private:
 	nifly::Vector3 pivotAnchorRadiusDragOrigin;
 	nifly::Vector3 pivotAnchorRadiusDragNormal;
 	float pivotAnchorRadiusDragPlaneDist = 0.0f;
-	float pivotMarkerTransparency = 0.25f;
+	float pivotMarkerTransparency = 0.0f;
 	size_t attachedPivotMarkerCount = 0;
 	bool attachedPivotDirty = false;
 	int attachedPivotUpdateDepth = 0;
