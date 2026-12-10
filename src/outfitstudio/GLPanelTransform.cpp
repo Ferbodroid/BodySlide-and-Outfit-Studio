@@ -770,7 +770,8 @@ void wxGLPanel::SetPivotMarkerTransparency(float transparency) {
 }
 
 bool wxGLPanel::StartPivotAnchorInteraction(const wxPoint& screenPos) {
-	if (pivotAnchorCaptureActive || attachedPivotAnchors.empty() || !os)
+	if (pivotAnchorCaptureActive || attachedPivotAnchors.empty() || !os
+		|| (os->currentTabButton != os->meshTabButton && os->currentTabButton != os->lightsTabButton))
 		return false;
 
 	float bestDistance = std::numeric_limits<float>::max();
