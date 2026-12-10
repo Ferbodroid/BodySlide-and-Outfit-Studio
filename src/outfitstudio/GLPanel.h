@@ -65,6 +65,11 @@ public:
 	void BeginPivotAnchorCapture();
 	void ClearPivotAnchors();
 	void CancelPivotAnchorCapture();
+	bool IsPivotAnchorCaptureActive() const { return pivotAnchorCaptureActive; }
+	bool HasPivotAnchors() const { return !attachedPivotAnchors.empty(); }
+	void SetSelectedPivotAnchorRadius(float radius);
+	void SetPivotMarkerTransparency(float transparency);
+	float GetPivotMarkerTransparency() const { return pivotMarkerTransparency; }
 	void InvalidatePivotAnchorsForShape(const std::string& shapeName);
 	void ClearAttachedPivot();
 	void MarkAttachedPivotDirty(const std::string& shapeName);
@@ -365,6 +370,7 @@ private:
 	struct PivotAnchor {
 		std::string shapeName;
 		int vertexIndex = -1;
+		float radius = 0.0f;
 	};
 
 	bool ResolveAttachedPivotCenter(nifly::Vector3& center);
@@ -373,6 +379,9 @@ private:
 	void ClearAttachedPivotMarkers();
 	bool CapturePivotAnchor(const wxPoint& screenPos);
 	void CommitPivotAnchorCapture();
+	bool StartPivotAnchorInteraction(const wxPoint& screenPos);
+	void UpdatePivotAnchorRadius(const wxPoint& screenPos);
+	void EndPivotAnchorRadiusDrag();
 	void InvalidateAttachedPivot();
 
 	void OnShown();
@@ -418,6 +427,13 @@ private:
 	std::vector<PivotAnchor> pendingPivotAnchors;
 	bool pivotAnchorCaptureActive = false;
 	bool isCapturingPivotAnchor = false;
+	bool isSelectingPivotAnchor = false;
+	bool isAdjustingPivotAnchorRadius = false;
+	int selectedPivotAnchorIndex = -1;
+	nifly::Vector3 pivotAnchorRadiusDragOrigin;
+	nifly::Vector3 pivotAnchorRadiusDragNormal;
+	float pivotAnchorRadiusDragPlaneDist = 0.0f;
+	float pivotMarkerTransparency = 0.25f;
 	size_t attachedPivotMarkerCount = 0;
 	bool attachedPivotDirty = false;
 	int attachedPivotUpdateDepth = 0;
