@@ -1003,7 +1003,7 @@ void wxGLPanel::CommitPivotAnchorCapture() {
 	selectedPivotAnchorIndex = -1;
 	UpdateAttachedPivot();
 	if (os)
-		os->UpdatePivotAnchorTools(false, true);
+		os->UpdatePivotAnchorTools(false, !attachedPivotAnchors.empty());
 }
 
 void wxGLPanel::UpdateTransformTool() {
