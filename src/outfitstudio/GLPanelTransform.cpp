@@ -826,7 +826,7 @@ bool wxGLPanel::StartPivotAnchorInteraction(const wxPoint& screenPos) {
 
 		float ringDistance = std::numeric_limits<float>::max();
 		for (int sample = 0; sample < 48; ++sample) {
-			const float angle = 2.0f * PI * static_cast<float>(sample) / 48.0f;
+			const float angle = 6.2831853071795864769f * static_cast<float>(sample) / 48.0f;
 			const Vector3 ringPoint = position + tangent * (std::cos(angle) * anchor.radius) + bitangent * (std::sin(angle) * anchor.radius);
 			float ringX = 0.0f;
 			float ringY = 0.0f;
