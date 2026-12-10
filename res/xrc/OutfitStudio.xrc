@@ -2293,7 +2293,7 @@
 																			<border>5</border>
 																			<object class="wxStaticText">
 																				<fg>#ffffff</fg>
-																				<label>Marker Transparency</label>
+																				<label>Marker Transparency (0 opaque, 100 transparent)</label>
 																			</object>
 																		</object>
 																		<object class="sizeritem">
@@ -2509,7 +2509,7 @@
 			</object>
 			<object class="wxMenuItem" name="editClearPivotAnchors">
 				<label>Clear Pivot Anchors</label>
-				<help>Remove the attached multi-vertex transform center.</help>
+				<help>Remove all attached individual-origin anchors and their influence radii.</help>
 			</object>
 			<object class="separator" />
 			<object class="wxMenuItem" name="btnXMirror">
