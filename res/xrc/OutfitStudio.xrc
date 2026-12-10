@@ -225,6 +225,19 @@
 								<bitmap2 default_size="24,24">$(AppDir)\res\images\Pivot_d.svg</bitmap2>
 								<toggle>1</toggle>
 							</object>
+							<object class="tool" name="btnEditPivotAnchors">
+								<label>Edit Pivot Anchors</label>
+								<tooltip>Select vertices to create or update individual-origin influence regions. Enter commits; Escape cancels.</tooltip>
+								<bitmap default_size="24,24">$(AppDir)\res\images\PivotAnchors.svg</bitmap>
+								<bitmap2 default_size="24,24">$(AppDir)\res\images\PivotAnchors_d.svg</bitmap2>
+								<toggle>1</toggle>
+							</object>
+							<object class="tool" name="btnClearPivotAnchors">
+								<label>Clear Pivot Anchors</label>
+								<tooltip>Remove all individual-origin anchors and influence regions.</tooltip>
+								<bitmap default_size="24,24">$(AppDir)\res\images\ClearPivotAnchors.svg</bitmap>
+								<bitmap2 default_size="24,24">$(AppDir)\res\images\ClearPivotAnchors_d.svg</bitmap2>
+							</object>
 							<object class="tool" name="btnVertexEdit">
 								<label>Vertex Edit</label>
 								<tooltip>Lets you select vertices to add to or remove from the mask.\nClick on a vertex to select/unmask it.\nHold down CTRL to unselect/mask it.</tooltip>
@@ -2225,6 +2238,80 @@
 														<option>0</option>
 														<flag>wxALL|wxEXPAND|wxLEFT</flag>
 														<border>2</border>
+														<object class="sizeritem">
+															<option>0</option>
+															<flag>wxALL|wxEXPAND|wxLEFT</flag>
+															<border>2</border>
+															<object class="wxCollapsiblePane" name="originSettingsPane">
+																<style>wxCP_DEFAULT_STYLE|wxCP_NO_TLW_RESIZE</style>
+																<collapsed>1</collapsed>
+																<label>Origin Settings</label>
+																<bg>wxSYS_COLOUR_MENU</bg>
+																<hidden>1</hidden>
+																<object class="panewindow">
+																	<object class="wxBoxSizer">
+																		<orient>wxVERTICAL</orient>
+																		<object class="sizeritem">
+																			<option>0</option>
+																			<flag>wxALL|wxEXPAND</flag>
+																			<border>5</border>
+																			<object class="wxStaticText" name="originSelectedLabel">
+																				<fg>#ffffff</fg>
+																				<label>No origin selected</label>
+																			</object>
+																		</object>
+																		<object class="sizeritem">
+																			<option>0</option>
+																			<flag>wxALL|wxEXPAND</flag>
+																			<border>5</border>
+																			<object class="wxBoxSizer">
+																				<orient>wxHORIZONTAL</orient>
+																				<object class="sizeritem">
+																					<option>1</option>
+																					<flag>wxALIGN_CENTER_VERTICAL</flag>
+																					<border>0</border>
+																					<object class="wxStaticText">
+																						<fg>#ffffff</fg>
+																						<label>Radius (model units)</label>
+																					</object>
+																				</object>
+																				<object class="sizeritem">
+																					<option>0</option>
+																					<flag>wxALIGN_CENTER_VERTICAL</flag>
+																					<border>0</border>
+																					<object class="wxTextCtrl" name="originRadiusCtrl">
+																						<style>wxTE_PROCESS_ENTER</style>
+																						<size>80,-1</size>
+																						<value>0.000</value>
+																					</object>
+																				</object>
+																			</object>
+																		</object>
+																		<object class="sizeritem">
+																			<option>0</option>
+																			<flag>wxLEFT|wxRIGHT|wxTOP|wxEXPAND</flag>
+																			<border>5</border>
+																			<object class="wxStaticText">
+																				<fg>#ffffff</fg>
+																				<label>Marker Transparency</label>
+																			</object>
+																		</object>
+																		<object class="sizeritem">
+																			<option>0</option>
+																			<flag>wxALL|wxEXPAND</flag>
+																			<border>5</border>
+																			<object class="wxSlider" name="originTransparencySlider">
+																				<size>150,25</size>
+																				<value>25</value>
+																				<min>0</min>
+																				<max>100</max>
+																				<tooltip>Adjust transparency of cyan origin markers and the orange pivot marker.</tooltip>
+																			</object>
+																		</object>
+																	</object>
+																</object>
+															</object>
+														</object>
 														<object class="wxCollapsiblePane" name="notesPane">
 															<style>wxCP_DEFAULT_STYLE|wxCP_NO_TLW_RESIZE</style>
 															<collapsed>1</collapsed>
@@ -2417,7 +2504,8 @@
 			<object class="separator" />
 			<object class="wxMenuItem" name="editPivotAnchors">
 				<label>Edit Pivot Anchors</label>
-				<help>Pick one or more vertices from the selected shapes to define a transform center. Enter commits; Escape cancels.</help>
+				<help>Pick one or more vertices from the selected shapes to define individual-origin influence regions. Enter commits; Escape cancels.</help>
+				<checkable>1</checkable>
 			</object>
 			<object class="wxMenuItem" name="editClearPivotAnchors">
 				<label>Clear Pivot Anchors</label>
