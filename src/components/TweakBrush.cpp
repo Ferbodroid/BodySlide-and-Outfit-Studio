@@ -1248,22 +1248,66 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 		xform.PushTranslate(center * -1.0f);
 	}
 
-	Vector3 vs;
-	Vector3 ve;
-	Vector3 vf;
-
 	TweakBrushMeshCache* meshCache = &cache[m];
-	for (int p = 0; p < meshCache->nCachedPoints; p++) {
-		vs = startState[p];
-		ve = xform * vs;
-		ve -= vs;
+	if (!bMirror) {
+		// Preserve the existing non-mirrored transform path exactly.
+		for (int p = 0; p < meshCache->nCachedPoints; p++) {
+			Vector3 vs = startState[p];
+			Vector3 ve = xform * vs;
+			ve -= vs;
 
-		if (m->mask)
-			ve = ve * (1.0f - m->mask[p]);
+			if (m->mask)
+				ve = ve * (1.0f - m->mask[p]);
 
-		vf = vs + ve;
+			endState[p] = m->verts[p] = vs + ve;
+		}
+	}
+	else {
+		// Mirror the complete gizmo transform across the model-space X=0
+		// plane.  This is M * T * M: translation along X changes sign,
+		// rotations about Y/Z reverse direction, and scale stays aligned.
+		auto reflectX = [](Vector3 point) {
+			point.x = -point.x;
+			return point;
+		};
 
-		endState[p] = m->verts[p] = (vf);
+		// The anchor centroid identifies the side being edited.  When the
+		// pivot lies on the symmetry plane, use the initial gizmo pick side.
+		float sourceSide = pick.center.x;
+		if (fabs(sourceSide) <= EPSILON)
+			sourceSide = pick.origin.x;
+		sourceSide = sourceSide < 0.0f ? -1.0f : 1.0f;
+
+		for (int p = 0; p < meshCache->nCachedPoints; p++) {
+			const Vector3 startMesh = startState[p];
+			const Vector3 startModel = m->TransformPosMeshToModel(startMesh);
+
+			const Vector3 directModel = m->TransformPosMeshToModel(xform * startMesh);
+
+			const Vector3 mirroredStartModel = reflectX(startModel);
+			const Vector3 mirroredStartMesh = m->TransformPosModelToMesh(mirroredStartModel);
+			const Vector3 mirroredEndMesh = xform * mirroredStartMesh;
+			const Vector3 mirroredEndModel = reflectX(m->TransformPosMeshToModel(mirroredEndMesh));
+
+			Vector3 transformedModel;
+			if (fabs(startModel.x) <= EPSILON) {
+				// Keep vertices on the symmetry plane on that plane.
+				transformedModel = (directModel + mirroredEndModel) * 0.5f;
+			}
+			else if (startModel.x * sourceSide > 0.0f) {
+				transformedModel = directModel;
+			}
+			else {
+				transformedModel = mirroredEndModel;
+			}
+
+			Vector3 deltaModel = transformedModel - startModel;
+			if (m->mask)
+				deltaModel = deltaModel * (1.0f - m->mask[p]);
+
+			const Vector3 endMesh = m->TransformPosModelToMesh(startModel + deltaModel);
+			endState[p] = m->verts[p] = endMesh;
+		}
 	}
 
 	m->QueueUpdate(Mesh::UpdateType::Position);
