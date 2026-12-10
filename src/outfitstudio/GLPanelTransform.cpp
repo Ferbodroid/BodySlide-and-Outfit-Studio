@@ -757,10 +757,11 @@ void wxGLPanel::SetSelectedPivotAnchorRadius(float radius) {
 	if (pivotAnchorCaptureActive || selectedPivotAnchorIndex < 0 || selectedPivotAnchorIndex >= static_cast<int>(attachedPivotAnchors.size()))
 		return;
 
-	attachedPivotAnchors[selectedPivotAnchorIndex].radius = std::clamp(radius, 0.0f, 1000.0f);
+	const float newRadius = std::clamp(radius, 0.0f, 1000.0f);
+	attachedPivotAnchors[selectedPivotAnchorIndex].radius = newRadius;
 	UpdateAttachedPivot();
 	if (os)
-		os->UpdateOriginRadius(attachedPivotAnchors[selectedPivotAnchorIndex].radius);
+		os->UpdateOriginRadius(newRadius);
 }
 
 void wxGLPanel::SetPivotMarkerTransparency(float transparency) {
