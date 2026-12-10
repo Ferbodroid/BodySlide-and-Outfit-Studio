@@ -373,6 +373,10 @@ public:
 	TB_XForm();
 	virtual ~TB_XForm();
 
+	// X-mirroring is handled inside brushAction, so TweakStroke must not
+	// allocate or query a second mirrored point array for this brush.
+	virtual bool isMirrored() { return false; }
+
 	void GetWorkingPlane(nifly::Vector3& outPlaneNormal, float& outPlaneDist);
 	int CachedPointIndex(Mesh*, int query) { return query; }
 	void SetXFormType(int type) { xformType = type; }
