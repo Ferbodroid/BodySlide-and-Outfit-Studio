@@ -587,6 +587,7 @@ void OutfitStudioFrame::ShowTab(wxStateButton* tab, wxWindow* panel) {
 }
 
 void OutfitStudioFrame::EnterBoneTab() {
+	HideOriginSettings();
 	ShowTab(boneTabButton, outfitBones);
 
 	cXMirrorBone->Show();
@@ -611,7 +612,7 @@ void OutfitStudioFrame::EnterBoneTab() {
 
 	CheckTool("btnWeightBrush");
 	EnableTools({"btnWeightBrush", "btnInflateBrush", "btnDeflateBrush", "btnMoveBrush", "btnSmoothBrush", "btnUndiffBrush", "btnMoveVertexTool"}, true);
-	EnableTools({"btnColorBrush", "btnAlphaBrush", "btnPivot", "btnVertexEdit", "btnCollapseVertex", "btnFlipEdgeTool", "btnSplitEdgeTool", "deleteVerts", "refineMesh"},
+	EnableTools({"btnColorBrush", "btnAlphaBrush", "btnPivot", "btnEditPivotAnchors", "btnClearPivotAnchors", "btnVertexEdit", "btnCollapseVertex", "btnFlipEdgeTool", "btnSplitEdgeTool", "deleteVerts", "refineMesh"},
 				false);
 
 	segPartEditor->SetNoSubMeshes();
@@ -621,6 +622,7 @@ void OutfitStudioFrame::EnterBoneTab() {
 }
 
 void OutfitStudioFrame::EnterColorsTab() {
+	HideOriginSettings();
 	ShowTab(colorsTabButton, colorSettings);
 
 	glView->SetTransformMode(false);
@@ -637,6 +639,8 @@ void OutfitStudioFrame::EnterColorsTab() {
 	EnableTools({"btnWeightBrush",
 				 "btnTransform",
 				 "btnPivot",
+				 "btnEditPivotAnchors",
+				 "btnClearPivotAnchors",
 				 "btnVertexEdit",
 				 "btnInflateBrush",
 				 "btnDeflateBrush",
@@ -656,6 +660,7 @@ void OutfitStudioFrame::EnterColorsTab() {
 
 // Segments and partitions are painted with the mask brush (see PaintSegmentPartitionTriangles), every other tool is off
 void OutfitStudioFrame::EnterSegmentPartitionMode() {
+	HideOriginSettings();
 	glView->SetSegmentMode();
 	SelectTool(ToolID::MaskBrush);
 	glView->SetMaskVisible(false);
@@ -664,6 +669,8 @@ void OutfitStudioFrame::EnterSegmentPartitionMode() {
 	EnableTools({"btnSelect",
 				 "btnTransform",
 				 "btnPivot",
+				 "btnEditPivotAnchors",
+				 "btnClearPivotAnchors",
 				 "btnVertexEdit",
 				 "btnInflateBrush",
 				 "btnDeflateBrush",
