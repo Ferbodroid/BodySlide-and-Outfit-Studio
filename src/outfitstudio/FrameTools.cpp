@@ -190,11 +190,15 @@ void OutfitStudioFrame::ReEnableToolOptionsUI() {
 	bool isIB = toolid == ToolID::InflateBrush || toolid == ToolID::DeflateBrush;
 	bool isMB = toolid == ToolID::MoveBrush;
 	bool isSB = toolid == ToolID::SmoothBrush;
+	bool isTransform = glView->GetTransformMode();
 
 	UpdateEdgeSlideToolOptionsUI(toolid);
 
-	menuBar->Enable(XRCID("btnXMirror"), isBrush || isMV);
-	tbvHider.Show(XRCID("btnXMirror"), isBrush || isMV);
+	// X Mirror also applies to the transform gizmo, even when the active
+	// selection tool has no brush (for example, Navigate and Select).
+	bool canUseXMirror = isBrush || isMV || isTransform;
+	menuBar->Enable(XRCID("btnXMirror"), canUseXMirror);
+	tbvHider.Show(XRCID("btnXMirror"), canUseXMirror);
 	menuBar->Enable(XRCID("btnConnected"), isBrush);
 	tbvHider.Show(XRCID("btnConnected"), isBrush);
 	menuBar->Enable(XRCID("btnMerge"), isMV);
@@ -234,8 +238,9 @@ void OutfitStudioFrame::ReToggleToolOptionsUI() {
 
 	menuBar->Check(XRCID("btnTransform"), transformMode);
 	toolBarV->ToggleTool(XRCID("btnTransform"), transformMode);
-	menuBar->Check(XRCID("btnXMirror"), (isBrush || isMV) && xMirror);
-	toolBarV->ToggleTool(XRCID("btnXMirror"), (isBrush || isMV) && xMirror);
+	bool canUseXMirror = isBrush || isMV || transformMode;
+	menuBar->Check(XRCID("btnXMirror"), canUseXMirror && xMirror);
+	toolBarV->ToggleTool(XRCID("btnXMirror"), canUseXMirror && xMirror);
 	menuBar->Check(XRCID("btnConnected"), isBrush && connOnly);
 	toolBarV->ToggleTool(XRCID("btnConnected"), isBrush && connOnly);
 	menuBar->Check(XRCID("btnMerge"), isMV && merge);
