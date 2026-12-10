@@ -69,6 +69,11 @@ public:
 	bool IsPivotAnchorCaptureActive() const { return pivotAnchorCaptureActive; }
 	bool UsesIndividualOrigins() const { return individualOrigins; }
 	bool HasPivotAnchors() const { return !attachedPivotAnchors.empty(); }
+	size_t GetOriginCount() const { return attachedPivotAnchors.size(); }
+	int GetSelectedOrigin() const { return selectedPivotAnchorIndex; }
+	const std::string& GetOriginShape(size_t i) const { return attachedPivotAnchors.at(i).shapeName; }
+	float GetOriginRadius(size_t i) const { return attachedPivotAnchors.at(i).radius; }
+	void SelectOrigin(int index);
 	void SetSelectedPivotAnchorRadius(float radius);
 	void SetPivotMarkerTransparency(float transparency);
 	float GetPivotMarkerTransparency() const { return pivotMarkerTransparency; }
@@ -436,7 +441,7 @@ private:
 	nifly::Vector3 pivotAnchorRadiusDragOrigin;
 	nifly::Vector3 pivotAnchorRadiusDragNormal;
 	float pivotAnchorRadiusDragPlaneDist = 0.0f;
-	float pivotMarkerTransparency = 0.0f;
+	float pivotMarkerTransparency = 0.5f;
 	size_t attachedPivotMarkerCount = 0;
 	bool attachedPivotDirty = false;
 	int attachedPivotUpdateDepth = 0;

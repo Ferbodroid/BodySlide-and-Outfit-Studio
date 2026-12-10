@@ -122,7 +122,6 @@ wxBEGIN_EVENT_TABLE(OutfitStudioFrame, wxFrame)
 	EVT_MENU(XRCID("fileUnload"), OutfitStudioFrame::OnUnloadProject)
 
 	EVT_COLLAPSIBLEPANE_CHANGED(XRCID("masksPane"), OutfitStudioFrame::OnPaneCollapse)
-	EVT_COLLAPSIBLEPANE_CHANGED(XRCID("originSettingsPane"), OutfitStudioFrame::OnPaneCollapse)
 	EVT_COMBOBOX(XRCID("cMaskName"), OutfitStudioFrame::OnSelectMask)
 	EVT_BUTTON(XRCID("saveMask"), OutfitStudioFrame::OnSaveMask)
 	EVT_BUTTON(XRCID("deleteMask"), OutfitStudioFrame::OnDeleteMask)
@@ -501,41 +500,9 @@ OutfitStudioFrame::OutfitStudioFrame(const wxPoint& pos, const wxSize& size) {
 	animationPane = dynamic_cast<wxCollapsiblePane*>(FindWindowByName("animationPane"));
 	notesPane = dynamic_cast<wxCollapsiblePane*>(FindWindowByName("notesPane"));
 	projectNotes = (wxTextCtrl*)FindWindowByName("projectNotes");
-	originSettingsPane = dynamic_cast<wxCollapsiblePane*>(FindWindowByName("originSettingsPane"));
-	originSelectedLabel = dynamic_cast<wxStaticText*>(FindWindowByName("originSelectedLabel"));
-	originRadiusCtrl = dynamic_cast<wxTextCtrl*>(FindWindowByName("originRadiusCtrl"));
-	originTransparencySlider = dynamic_cast<wxSlider*>(FindWindowByName("originTransparencySlider"));
 	Bind(wxEVT_MENU, [this](wxCommandEvent& event) {
 		glView->SetIndividualOrigins(event.IsChecked());
 	}, XRCID("editIndividualOrigins"));
-	if (originSettingsPane)
-		originSettingsPane->Show(false);
-	if (originRadiusCtrl) {
-		auto applyOriginRadius = [this]() {
-			if (!glView || !originRadiusCtrl)
-				return;
-			double radius = 0.0;
-			if (!originRadiusCtrl->GetValue().ToDouble(&radius))
-				return;
-			if (radius < 0.0)
-				radius = 0.0;
-			if (radius > 1000.0)
-				radius = 1000.0;
-			glView->SetSelectedPivotAnchorRadius(static_cast<float>(radius));
-		};
-		originRadiusCtrl->Bind(wxEVT_TEXT_ENTER, [applyOriginRadius](wxCommandEvent&) { applyOriginRadius(); });
-		originRadiusCtrl->Bind(wxEVT_KILL_FOCUS, [applyOriginRadius](wxFocusEvent& event) {
-			applyOriginRadius();
-			event.Skip();
-		});
-	}
-	if (originTransparencySlider) {
-		originTransparencySlider->Bind(wxEVT_SLIDER, [this](wxCommandEvent& event) {
-			if (glView)
-				glView->SetPivotMarkerTransparency(static_cast<float>(event.GetInt()) / 100.0f);
-		});
-	}
-
 	if (meshTabButton) {
 		meshTabButton->SetCheck();
 		currentTabButton = meshTabButton;

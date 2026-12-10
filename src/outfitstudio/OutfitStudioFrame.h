@@ -247,10 +247,6 @@ public:
 	wxCollapsiblePane* animationPane = nullptr;
 	wxCollapsiblePane* notesPane = nullptr;
 	wxTextCtrl* projectNotes = nullptr;
-	wxCollapsiblePane* originSettingsPane = nullptr;
-	wxStaticText* originSelectedLabel = nullptr;
-	wxTextCtrl* originRadiusCtrl = nullptr;
-	wxSlider* originTransparencySlider = nullptr;
 
 	wxTreeItemId shapesRoot;
 	wxTreeItemId outfitRoot;
@@ -816,9 +812,6 @@ public:
 	// slider list below it keeps its room no matter how many panes are open.
 	void UpdateToolScrollLayout();
 	void UpdatePivotAnchorTools(bool editing, bool committed);
-	void ShowOriginSettings(size_t index, size_t count, float radius, float transparency);
-	void UpdateOriginRadius(float radius);
-	void HideOriginSettings();
 	void ApplyPose();
 	// Called after a bone/node transform is applied, to re-enable the
 	// transform tool on the bones tab and refresh the bone tree icons so

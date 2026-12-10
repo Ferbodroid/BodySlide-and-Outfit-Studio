@@ -23,6 +23,7 @@ See the included LICENSE file
 using namespace nifly;
 
 void OutfitStudioFrame::SelectTool(ToolID tool) {
+	CloseBrushSettings();
 	UpdateEdgeSlideToolOptionsUI(tool);
 
 	if (tool == ToolID::Select || tool == ToolID::OriginRadius) {
@@ -272,7 +273,7 @@ void OutfitStudioFrame::CloseBrushSettings() {
 void OutfitStudioFrame::PopupBrushSettings(wxWindow* popupAt) {
 	CloseBrushSettings();
 
-	if (!glView->GetBrushMode())
+	if (!glView->GetBrushMode() && glView->GetActiveTool() != ToolID::OriginRadius)
 		return;
 
 	wxPoint popupPos;
@@ -418,39 +419,6 @@ void OutfitStudioFrame::UpdatePivotAnchorTools(bool editing, bool committed) {
 			toolBarV->SetToolDisabledBitmap(editId, disabledIcon);
 		toolBarV->Realize();
 	}
-}
-
-void OutfitStudioFrame::ShowOriginSettings(size_t index, size_t count, float radius, float transparency) {
-	if (!originSettingsPane)
-		return;
-
-	originSettingsPane->Show(true);
-	originSettingsPane->Collapse(false);
-	if (originSelectedLabel)
-		originSelectedLabel->SetLabel(wxString::Format("Origin %lu of %lu", static_cast<unsigned long>(index), static_cast<unsigned long>(count)));
-	UpdateOriginRadius(radius);
-	if (originTransparencySlider) {
-		int value = static_cast<int>(transparency * 100.0f + 0.5f);
-		if (value < 0)
-			value = 0;
-		if (value > 100)
-			value = 100;
-		originTransparencySlider->SetValue(value);
-	}
-	UpdateToolScrollLayout();
-}
-
-void OutfitStudioFrame::UpdateOriginRadius(float radius) {
-	if (originRadiusCtrl)
-		originRadiusCtrl->ChangeValue(wxString::Format("%.3f", radius));
-}
-
-void OutfitStudioFrame::HideOriginSettings() {
-	if (!originSettingsPane)
-		return;
-	originSettingsPane->Collapse(true);
-	originSettingsPane->Show(false);
-	UpdateToolScrollLayout();
 }
 
 void OutfitStudioFrame::OnSelectTool(wxCommandEvent& event) {

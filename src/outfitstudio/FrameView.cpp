@@ -580,7 +580,6 @@ void OutfitStudioFrame::ShowTab(wxStateButton* tab, wxWindow* panel) {
 	if (!pivotAnchorTab) {
 		if (glView && glView->IsPivotAnchorCaptureActive())
 			glView->CancelPivotAnchorCapture();
-		HideOriginSettings();
 	}
 
 	for (wxWindow* other : std::initializer_list<wxWindow*>{outfitShapes, outfitBones, colorSettings, segPartEditor->GetSegmentTree(), segPartEditor->GetPartitionTree(), lightSettings})
@@ -596,7 +595,6 @@ void OutfitStudioFrame::ShowTab(wxStateButton* tab, wxWindow* panel) {
 }
 
 void OutfitStudioFrame::EnterBoneTab() {
-	HideOriginSettings();
 	ShowTab(boneTabButton, outfitBones);
 
 	cXMirrorBone->Show();
@@ -631,7 +629,6 @@ void OutfitStudioFrame::EnterBoneTab() {
 }
 
 void OutfitStudioFrame::EnterColorsTab() {
-	HideOriginSettings();
 	ShowTab(colorsTabButton, colorSettings);
 
 	glView->SetTransformMode(false);
@@ -669,7 +666,6 @@ void OutfitStudioFrame::EnterColorsTab() {
 
 // Segments and partitions are painted with the mask brush (see PaintSegmentPartitionTriangles), every other tool is off
 void OutfitStudioFrame::EnterSegmentPartitionMode() {
-	HideOriginSettings();
 	glView->SetSegmentMode();
 	SelectTool(ToolID::MaskBrush);
 	glView->SetMaskVisible(false);

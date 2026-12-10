@@ -622,6 +622,7 @@ void wxGLPanel::OnLeftUp(wxMouseEvent& event) {
 		isSelectingPivotAnchor = false;
 		lbuttonDown = false;
 		isLDragging = false;
+		os->PopupBrushSettings(os->brushSettings);
 		gls.RenderOneFrame();
 		return;
 	}

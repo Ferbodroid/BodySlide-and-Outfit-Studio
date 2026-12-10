@@ -698,7 +698,8 @@ void wxGLPanel::UpdateAttachedPivotMarkers(const Vector3& center) {
 				normal = Vector3(0.0f, 0.0f, 1.0f);
 		}
 
-		Mesh* marker = gls.AddVis3dSphere(pos, 0.035f, Vector3(0.2f, 0.85f, 1.0f), "AttachedPivotAnchor_" + std::to_string(i));
+		const bool selected = activeTool == ToolID::OriginRadius && static_cast<int>(i) == selectedPivotAnchorIndex;
+		Mesh* marker = gls.AddVis3dSphere(pos, 0.035f, selected ? Vector3(0.65f, 1.0f, 0.8f) : Vector3(0.2f, 0.85f, 1.0f), "AttachedPivotAnchor_" + std::to_string(i));
 		if (marker)
 			marker->prop.alpha = markerAlpha;
 
@@ -760,8 +761,15 @@ void wxGLPanel::SetIndividualOrigins(bool enabled) {
 	isSelectingPivotAnchor = false;
 	isAdjustingPivotAnchorRadius = false;
 	selectedPivotAnchorIndex = -1;
-	os->HideOriginSettings();
+	os->CloseBrushSettings();
 	UpdateAttachedPivot();
+}
+
+void wxGLPanel::SelectOrigin(int index) {
+	if (index >= 0 && index < static_cast<int>(attachedPivotAnchors.size())) {
+		selectedPivotAnchorIndex = index;
+		UpdateAttachedPivot();
+	}
 }
 
 void wxGLPanel::SetSelectedPivotAnchorRadius(float radius) {
@@ -771,8 +779,6 @@ void wxGLPanel::SetSelectedPivotAnchorRadius(float radius) {
 	const float newRadius = std::clamp(radius, 0.0f, 1000.0f);
 	attachedPivotAnchors[selectedPivotAnchorIndex].radius = newRadius;
 	UpdateAttachedPivot();
-	if (os && selectedPivotAnchorIndex >= 0 && selectedPivotAnchorIndex < static_cast<int>(attachedPivotAnchors.size()))
-		os->UpdateOriginRadius(newRadius);
 }
 
 void wxGLPanel::SetPivotMarkerTransparency(float transparency) {
@@ -785,6 +791,8 @@ bool wxGLPanel::StartPivotAnchorInteraction(const wxPoint& screenPos) {
 		|| (os->currentTabButton != os->meshTabButton && os->currentTabButton != os->lightsTabButton))
 		return false;
 
+	Vector3 ray, eye;
+	gls.GetPickRay(screenPos.x, screenPos.y, nullptr, ray, eye);
 	float bestDistance = std::numeric_limits<float>::max();
 	int bestIndex = -1;
 	bool hitRadius = false;
@@ -814,7 +822,9 @@ bool wxGLPanel::StartPivotAnchorInteraction(const wxPoint& screenPos) {
 			continue;
 
 		const float markerDistance = std::hypot(static_cast<float>(screenPos.x) - markerX, static_cast<float>(screenPos.y) - markerY);
-		if (markerDistance <= 10.0f && markerDistance < bestDistance) {
+		const float depth = (position - eye).dot(ray);
+		const bool onSphere = depth >= 0 && (eye + ray * depth).DistanceTo(position) <= 0.035f;
+		if ((onSphere || markerDistance <= FromDIP(12)) && (hitRadius || markerDistance < bestDistance)) {
 			bestDistance = markerDistance;
 			bestIndex = static_cast<int>(i);
 			hitRadius = false;
@@ -848,7 +858,7 @@ bool wxGLPanel::StartPivotAnchorInteraction(const wxPoint& screenPos) {
 			ringDistance = std::min(ringDistance, std::hypot(static_cast<float>(screenPos.x) - ringX, static_cast<float>(screenPos.y) - ringY));
 		}
 
-		if (ringDistance <= 7.0f && ringDistance < bestDistance) {
+		if ((bestIndex < 0 || hitRadius) && ringDistance <= FromDIP(7) && ringDistance < bestDistance) {
 			bestDistance = ringDistance;
 			bestIndex = static_cast<int>(i);
 			hitRadius = true;
@@ -860,8 +870,7 @@ bool wxGLPanel::StartPivotAnchorInteraction(const wxPoint& screenPos) {
 	if (bestIndex < 0)
 		return false;
 
-	selectedPivotAnchorIndex = bestIndex;
-	os->ShowOriginSettings(static_cast<size_t>(bestIndex + 1), attachedPivotAnchors.size(), attachedPivotAnchors[bestIndex].radius, pivotMarkerTransparency);
+	SelectOrigin(bestIndex);
 
 	if (hitRadius) {
 		pivotAnchorRadiusDragOrigin = bestPosition;
@@ -889,8 +898,6 @@ void wxGLPanel::UpdatePivotAnchorRadius(const wxPoint& screenPos) {
 
 void wxGLPanel::EndPivotAnchorRadiusDrag() {
 	isAdjustingPivotAnchorRadius = false;
-	if (selectedPivotAnchorIndex >= 0 && selectedPivotAnchorIndex < static_cast<int>(attachedPivotAnchors.size()) && os)
-		os->UpdateOriginRadius(attachedPivotAnchors[selectedPivotAnchorIndex].radius);
 }
 
 void wxGLPanel::BeginAttachedPivotUpdate() {
@@ -939,7 +946,7 @@ void wxGLPanel::ClearAttachedPivot() {
 	attachedPivotDirty = false;
 	if (os) {
 		os->UpdatePivotAnchorTools(false, false);
-		os->HideOriginSettings();
+		os->CloseBrushSettings();
 	}
 }
 
@@ -967,7 +974,7 @@ void wxGLPanel::CancelPivotAnchorCapture() {
 	UpdateAttachedPivot();
 	if (os) {
 		os->UpdatePivotAnchorTools(false, !attachedPivotAnchors.empty());
-		os->HideOriginSettings();
+		os->CloseBrushSettings();
 	}
 }
 
@@ -977,7 +984,7 @@ void wxGLPanel::BeginPivotAnchorCapture() {
 	pendingPivotAnchors = attachedPivotAnchors;
 	pivotAnchorCaptureActive = true;
 	selectedPivotAnchorIndex = -1;
-	os->HideOriginSettings();
+	os->CloseBrushSettings();
 	os->UpdatePivotAnchorTools(true, false);
 	SetFocus();
 	UpdateAttachedPivot();
