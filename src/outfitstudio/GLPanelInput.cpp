@@ -320,6 +320,9 @@ void wxGLPanel::OnMouseMove(wxMouseEvent& event) {
 		if (isAdjustingPivotAnchorRadius) {
 			UpdatePivotAnchorRadius(event.GetPosition());
 		}
+		else if (isSelectingPivotAnchor) {
+			// A marker click selects the origin; it does not pan the viewport.
+		}
 		else if (isPhysicsGrabbing) {
 			UpdatePhysicsGrab(event.GetPosition());
 		}
