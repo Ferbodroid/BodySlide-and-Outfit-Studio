@@ -467,6 +467,8 @@ private:
 
 
 	void OnMenuItem(wxCommandEvent& event);
+	void OnEditPivotAnchors(wxCommandEvent& event);
+	void OnClearPivotAnchors(wxCommandEvent& event);
 	void OnPackProjects(wxCommandEvent& event);
 	void OnSettings(wxCommandEvent& event);
 	void OnMcpServer(wxCommandEvent& event);

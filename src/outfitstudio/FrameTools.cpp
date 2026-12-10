@@ -354,6 +354,16 @@ static const std::pair<const char*, ToolID> ToolButtons[] = {
 	{"btnMoveVertexTool", ToolID::MoveVertex},
 };
 
+void OutfitStudioFrame::OnEditPivotAnchors(wxCommandEvent& WXUNUSED(event)) {
+	if (glView)
+		glView->BeginPivotAnchorCapture();
+}
+
+void OutfitStudioFrame::OnClearPivotAnchors(wxCommandEvent& WXUNUSED(event)) {
+	if (glView)
+		glView->ClearPivotAnchors();
+}
+
 void OutfitStudioFrame::OnSelectTool(wxCommandEvent& event) {
 	ToolID tool = ToolID::Any;
 	for (auto& button : ToolButtons) {

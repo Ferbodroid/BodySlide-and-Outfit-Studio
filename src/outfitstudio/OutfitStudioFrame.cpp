@@ -100,6 +100,8 @@ wxBEGIN_EVENT_TABLE(OutfitStudioFrame, wxFrame)
 	EVT_CLOSE(OutfitStudioFrame::OnClose)
 	EVT_MENU(XRCID("fileExit"), OutfitStudioFrame::OnExit)
 	EVT_MENU(XRCID("fileAbout"), OutfitStudioFrame::OnAbout)
+	EVT_MENU(XRCID("editPivotAnchors"), OutfitStudioFrame::OnEditPivotAnchors)
+	EVT_MENU(XRCID("editClearPivotAnchors"), OutfitStudioFrame::OnClearPivotAnchors)
 
 	EVT_MENU(wxID_ANY, OutfitStudioFrame::OnMenuItem)
 	EVT_MENU(XRCID("packProjects"), OutfitStudioFrame::OnPackProjects)
@@ -1085,6 +1087,7 @@ std::string OutfitStudioFrame::GetBusyReason() {
 }
 
 void OutfitStudioFrame::RestoreEditSnapshot(const EditSnapshot& snapshot) {
+	glView->ClearAttachedPivot();
 	if (editor.bEditSlider)
 		ExitSliderEdit();
 

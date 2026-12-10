@@ -1682,6 +1682,7 @@ void OutfitStudioFrame::UpdateReferenceTemplates() {
 }
 
 void OutfitStudioFrame::ClearProject() {
+	glView->ClearAttachedPivot();
 	if (editUV)
 		editUV->Close();
 

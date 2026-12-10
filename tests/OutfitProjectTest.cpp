@@ -2093,3 +2093,53 @@ TEST_CASE("Mirrored bones go to the other side and the mesh stays", "[OutfitProj
 	f.project.ApplyBoneXforms(xforms, false);
 	CHECK(skel.GetBonePtr("MirChain3")->xformToGlobal.IsNearlyEqualTo(MirrorTransformX(before["3"])));
 }
+
+TEST_CASE("Mesh vertex anchor centroid is averaged in model space", "[Mesh]") {
+	ProjectFixture f;
+	Mesh* body = f.host.GetShapeMesh("Body");
+	Mesh* skirt = f.host.GetShapeMesh("Skirt");
+	REQUIRE(body);
+	REQUIRE(skirt);
+	REQUIRE(body->nVerts >= 2);
+	REQUIRE(skirt->nVerts >= 1);
+
+	body->verts[0] = Vector3(1.0f, 0.0f, 0.0f);
+	body->verts[1] = Vector3(3.0f, 0.0f, 0.0f);
+	skirt->verts[0] = Vector3(0.0f, 1.0f, 0.0f);
+
+	nifly::MatTransform bodyTransform;
+	bodyTransform.translation = Vector3(10.0f, 0.0f, 0.0f);
+	bodyTransform.scale = 2.0f;
+	body->SetXformMeshToModel(bodyTransform);
+
+	nifly::MatTransform skirtTransform;
+	skirtTransform.translation = Vector3(0.0f, 20.0f, 0.0f);
+	skirtTransform.scale = 3.0f;
+	skirt->SetXformMeshToModel(skirtTransform);
+
+	Vector3 singleCenter;
+	REQUIRE(CalculateMeshVertexAnchorCentroid({{body, 0}}, singleCenter));
+	CHECK(singleCenter.x == Catch::Approx(12.0f));
+	CHECK(singleCenter.y == Catch::Approx(0.0f));
+
+	Vector3 center;
+	std::vector<MeshVertexAnchorRef> anchors{{body, 0}, {body, 1}, {skirt, 0}};
+	REQUIRE(CalculateMeshVertexAnchorCentroid(anchors, center));
+	CHECK(center.x == Catch::Approx(28.0f / 3.0f));
+	CHECK(center.y == Catch::Approx(23.0f / 3.0f));
+	CHECK(center.z == Catch::Approx(0.0f));
+
+	// Only the skirt vertex moves. Its displacement in model space is
+	// divided by the total number of anchors, including both body vertices.
+	skirt->verts[0].y += 2.0f;
+	REQUIRE(CalculateMeshVertexAnchorCentroid(anchors, center));
+	CHECK(center.y == Catch::Approx(29.0f / 3.0f));
+	REQUIRE(CalculateMeshVertexAnchorCentroid({{skirt, 0}}, singleCenter));
+	CHECK(singleCenter.y == Catch::Approx(29.0f));
+
+	Vector3 unchanged(5.0f, 6.0f, 7.0f);
+	CHECK_FALSE(CalculateMeshVertexAnchorCentroid({{body, body->nVerts}}, unchanged));
+	CHECK(unchanged.x == Catch::Approx(5.0f));
+	CHECK(unchanged.y == Catch::Approx(6.0f));
+	CHECK(unchanged.z == Catch::Approx(7.0f));
+}

@@ -8,12 +8,16 @@ See the included LICENSE file
 #include "GLPanel.h"
 #include "PosePanel.h"
 #include "OutfitStudioFrame.h"
+#include "AnimationPlayer.h"
+#include "PhysicsPreview.h"
 #include "components/TweakBrush.h"
+#include "components/Mesh.h"
 
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
 #include <sstream>
+#include <algorithm>
 
 using namespace nifly;
 
@@ -268,11 +272,13 @@ void wxGLPanel::UpdateTransform(const wxPoint& screenPos) {
 
 		// Live mesh update to show the pose change immediately.
 		if (auto* nif = os->project->GetWorkNif()) {
+			BeginAttachedPivotUpdate();
 			for (auto& s : nif->GetShapes()) {
 				std::vector<Vector3> verts;
 				os->project->GetLiveVerts(s, verts);
 				UpdateMeshVertices(s->name.get(), &verts, true, true, false);
 			}
+			EndAttachedPivotUpdate();
 		}
 
 		// Keep the pose-sliders GUI in sync with the new values.
@@ -339,11 +345,13 @@ void wxGLPanel::UpdateTransform(const wxPoint& screenPos) {
 
 	// Live mesh update (so skinned vertices follow the bone).
 	if (nif) {
+		BeginAttachedPivotUpdate();
 		for (auto& s : nif->GetShapes()) {
 			std::vector<Vector3> verts;
 			os->project->GetLiveVerts(s, verts);
 			UpdateMeshVertices(s->name.get(), &verts, true, true, false);
 		}
+		EndAttachedPivotUpdate();
 	}
 
 	UpdateBones();
@@ -373,19 +381,23 @@ void wxGLPanel::EndTransform() {
 			}
 
 			if (os->project->bPose) {
+				BeginAttachedPivotUpdate();
 				for (auto& s : os->project->GetWorkNif()->GetShapes()) {
 					std::vector<Vector3> verts;
 					os->project->GetLiveVerts(s, verts);
 					UpdateMeshVertices(s->name.get(), &verts, true, true, false);
 				}
+				EndAttachedPivotUpdate();
 			}
 		}
 		else if (os->project->bPose) {
+			BeginAttachedPivotUpdate();
 			for (auto& s : os->project->GetWorkNif()->GetShapes()) {
 				std::vector<Vector3> verts;
 				os->project->GetLiveVerts(s, verts);
 				UpdateMeshVertices(s->name.get(), &verts, true, true, false);
 			}
+			EndAttachedPivotUpdate();
 		}
 	}
 	else {
@@ -585,6 +597,13 @@ void wxGLPanel::ShowTransformTool(bool show) {
 }
 
 void wxGLPanel::UpdateTransformCenter() {
+	// Keep the center fixed for the duration of a transform stroke.
+	if (isTransforming && !attachedPivotAnchors.empty())
+		return;
+
+	if (ResolveAttachedPivotCenter(xformCenter))
+		return;
+
 	bool centerSet = false;
 
 	if (pivotMode) {
@@ -609,8 +628,185 @@ void wxGLPanel::UpdateTransformCenter() {
 		}
 	}
 
+
 	if (!centerSet)
 		xformCenter = gls.GetActiveCenter();
+}
+
+bool wxGLPanel::ResolvePivotAnchorCenter(const std::vector<PivotAnchor>& anchors, Vector3& center) {
+	std::vector<MeshVertexAnchorRef> resolvedAnchors;
+	resolvedAnchors.reserve(anchors.size());
+
+	for (const auto& anchor : anchors)
+		resolvedAnchors.push_back({gls.GetMesh(anchor.shapeName), anchor.vertexIndex});
+
+	return CalculateMeshVertexAnchorCentroid(resolvedAnchors, center);
+}
+
+bool wxGLPanel::ResolveAttachedPivotCenter(Vector3& center) {
+	return ResolvePivotAnchorCenter(attachedPivotAnchors, center);
+}
+
+void wxGLPanel::ClearAttachedPivotMarkers() {
+	for (size_t i = 0; i < attachedPivotMarkerCount; ++i)
+		gls.DeleteOverlay("AttachedPivotAnchor_" + std::to_string(i));
+	attachedPivotMarkerCount = 0;
+	gls.DeleteOverlay("AttachedPivotCenter");
+}
+
+void wxGLPanel::UpdateAttachedPivotMarkers(const Vector3& center) {
+	const auto& anchors = pivotAnchorCaptureActive ? pendingPivotAnchors : attachedPivotAnchors;
+	for (size_t i = 0; i < anchors.size(); ++i) {
+		Mesh* mesh = gls.GetMesh(anchors[i].shapeName);
+		if (!mesh || anchors[i].vertexIndex < 0 || anchors[i].vertexIndex >= mesh->nVerts)
+			continue;
+		Vector3 pos = mesh->TransformPosMeshToModel(mesh->verts[anchors[i].vertexIndex]);
+		gls.AddVis3dSphere(pos, 0.035f, Vector3(0.2f, 0.85f, 1.0f), "AttachedPivotAnchor_" + std::to_string(i));
+		attachedPivotMarkerCount = i + 1;
+	}
+	gls.AddVis3dSphere(center, 0.075f, Vector3(1.0f, 0.65f, 0.1f), "AttachedPivotCenter");
+}
+
+void wxGLPanel::UpdateAttachedPivot() {
+	if (attachedPivotAnchors.empty() && pendingPivotAnchors.empty() && !attachedPivotMarkerCount)
+		return;
+
+	if (attachedPivotUpdateDepth > 0) {
+		attachedPivotDirty = true;
+		return;
+	}
+
+	attachedPivotDirty = false;
+	ClearAttachedPivotMarkers();
+
+	Vector3 center;
+	if (pivotAnchorCaptureActive) {
+		if (pendingPivotAnchors.empty())
+			return;
+		if (!ResolvePivotAnchorCenter(pendingPivotAnchors, center))
+			return;
+		UpdateAttachedPivotMarkers(center);
+	}
+	else if (ResolveAttachedPivotCenter(center)) {
+		UpdateAttachedPivotMarkers(center);
+		if (transformMode && !isTransforming) {
+			ShowTransformTool();
+			return;
+		}
+	}
+	else if (!attachedPivotAnchors.empty()) {
+		InvalidateAttachedPivot();
+	}
+
+	gls.RenderOneFrame();
+}
+
+void wxGLPanel::BeginAttachedPivotUpdate() {
+	++attachedPivotUpdateDepth;
+}
+
+void wxGLPanel::EndAttachedPivotUpdate() {
+	if (attachedPivotUpdateDepth <= 0)
+		return;
+	if (--attachedPivotUpdateDepth == 0 && attachedPivotDirty)
+		UpdateAttachedPivot();
+}
+
+void wxGLPanel::MarkAttachedPivotDirty(const std::string& shapeName) {
+	auto referencesShape = [&shapeName](const std::vector<PivotAnchor>& anchors) {
+		return std::any_of(anchors.begin(), anchors.end(), [&shapeName](const PivotAnchor& anchor) {
+			return anchor.shapeName == shapeName;
+		});
+	};
+
+	if (!referencesShape(attachedPivotAnchors) && !referencesShape(pendingPivotAnchors))
+		return;
+
+	attachedPivotDirty = true;
+	if (attachedPivotUpdateDepth == 0)
+		UpdateAttachedPivot();
+}
+
+void wxGLPanel::InvalidateAttachedPivot() {
+	ClearAttachedPivot();
+	if (transformMode && !isTransforming)
+		ShowTransformTool();
+	else
+		gls.RenderOneFrame();
+}
+
+void wxGLPanel::ClearAttachedPivot() {
+	ClearAttachedPivotMarkers();
+	attachedPivotAnchors.clear();
+	pendingPivotAnchors.clear();
+	pivotAnchorCaptureActive = false;
+	attachedPivotDirty = false;
+	isCapturingPivotAnchor = false;
+}
+
+void wxGLPanel::InvalidatePivotAnchorsForShape(const std::string& shapeName) {
+	auto referencesShape = [&shapeName](const std::vector<PivotAnchor>& anchors) {
+		return std::any_of(anchors.begin(), anchors.end(), [&shapeName](const PivotAnchor& anchor) {
+			return anchor.shapeName == shapeName;
+		});
+	};
+
+	if (referencesShape(attachedPivotAnchors) || referencesShape(pendingPivotAnchors))
+		InvalidateAttachedPivot();
+}
+
+void wxGLPanel::ClearPivotAnchors() {
+	InvalidateAttachedPivot();
+}
+
+void wxGLPanel::CancelPivotAnchorCapture() {
+	if (!pivotAnchorCaptureActive)
+		return;
+	pivotAnchorCaptureActive = false;
+	pendingPivotAnchors.clear();
+	UpdateAttachedPivot();
+}
+
+void wxGLPanel::BeginPivotAnchorCapture() {
+	if (!os || (os->animation && os->animation->IsPlaying()) || (os->physicsPreview && os->physicsPreview->IsPumping()))
+		return;
+	pendingPivotAnchors = attachedPivotAnchors;
+	pivotAnchorCaptureActive = true;
+	SetFocus();
+	UpdateAttachedPivot();
+}
+
+bool wxGLPanel::CapturePivotAnchor(const wxPoint& screenPos) {
+	if (!pivotAnchorCaptureActive || !os || (os->animation && os->animation->IsPlaying()) || (os->physicsPreview && os->physicsPreview->IsPumping()))
+		return false;
+
+	GLSurface::CursorHitResult hit;
+	if (!gls.UpdateCursor(screenPos.x, screenPos.y, true, &hit) || !hit.hitMesh || hit.hoverPoint < 0)
+		return false;
+
+	auto it = std::find_if(pendingPivotAnchors.begin(), pendingPivotAnchors.end(), [&hit](const PivotAnchor& anchor) {
+		return anchor.shapeName == hit.hitMeshName && anchor.vertexIndex == hit.hoverPoint;
+	});
+	if (it == pendingPivotAnchors.end())
+		pendingPivotAnchors.push_back({hit.hitMeshName, hit.hoverPoint});
+	else
+		pendingPivotAnchors.erase(it);
+
+	UpdateAttachedPivot();
+	return true;
+}
+
+void wxGLPanel::CommitPivotAnchorCapture() {
+	if (!pivotAnchorCaptureActive)
+		return;
+	if (pendingPivotAnchors.empty()) {
+		CancelPivotAnchorCapture();
+		return;
+	}
+	attachedPivotAnchors = pendingPivotAnchors;
+	pendingPivotAnchors.clear();
+	pivotAnchorCaptureActive = false;
+	UpdateAttachedPivot();
 }
 
 void wxGLPanel::UpdateTransformTool() {

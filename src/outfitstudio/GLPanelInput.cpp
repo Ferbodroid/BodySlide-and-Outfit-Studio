@@ -23,6 +23,17 @@ See the included LICENSE file
 using namespace nifly;
 
 void wxGLPanel::OnKeys(wxKeyEvent& event) {
+	if (pivotAnchorCaptureActive && !event.HasAnyModifiers()) {
+		if (event.GetKeyCode() == WXK_RETURN || event.GetKeyCode() == WXK_NUMPAD_ENTER) {
+			CommitPivotAnchorCapture();
+			return;
+		}
+		if (event.GetKeyCode() == WXK_ESCAPE) {
+			CancelPivotAnchorCapture();
+			return;
+		}
+	}
+
 	// No editing shortcuts while an animation is playing.
 	if (os && os->animation->IsPlaying()) {
 		event.Skip();
@@ -472,6 +483,12 @@ void wxGLPanel::OnLeftDown(wxMouseEvent& event) {
 	if (os && os->animation->IsPlaying())
 		return;
 
+	if (pivotAnchorCaptureActive) {
+		isCapturingPivotAnchor = true;
+		CapturePivotAnchor(event.GetPosition());
+		return;
+	}
+
 	// A grab feeds the running simulation and never touches the mesh data, so
 	// while it is armed it takes the click ahead of the editing tools. Missing
 	// the simulated mesh leaves the click to them as if it were not.
@@ -574,6 +591,14 @@ void wxGLPanel::OnLeftUp(wxMouseEvent& event) {
 	if (GetCapture() == this)
 		ReleaseMouse();
 
+	if (isCapturingPivotAnchor) {
+		isCapturingPivotAnchor = false;
+		lbuttonDown = false;
+		isLDragging = false;
+		gls.RenderOneFrame();
+		return;
+	}
+
 	// OnLeftDown bails out during playback, so none of the edit states below can
 	// be set; only the click-to-select path would still run, and it would pick
 	// against the mesh BVHs that playback leaves stale.
@@ -627,6 +652,7 @@ void wxGLPanel::OnLeftUp(wxMouseEvent& event) {
 	if (isTransforming) {
 		EndTransform();
 		isTransforming = false;
+		UpdateAttachedPivot();
 	}
 
 	if (isMovingPivot) {
@@ -645,6 +671,10 @@ void wxGLPanel::OnLeftUp(wxMouseEvent& event) {
 }
 
 void wxGLPanel::OnCaptureLost(wxMouseCaptureLostEvent& WXUNUSED(event)) {
+	if (isCapturingPivotAnchor) {
+		isCapturingPivotAnchor = false;
+		lbuttonDown = false;
+	}
 	if (isPhysicsGrabbing)
 		EndPhysicsGrab();
 
@@ -676,6 +706,7 @@ void wxGLPanel::OnCaptureLost(wxMouseCaptureLostEvent& WXUNUSED(event)) {
 	if (isTransforming) {
 		EndTransform();
 		isTransforming = false;
+		UpdateAttachedPivot();
 	}
 
 	if (isMovingPivot) {

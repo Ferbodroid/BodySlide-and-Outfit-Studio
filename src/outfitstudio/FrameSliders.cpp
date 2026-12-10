@@ -230,10 +230,12 @@ void OutfitStudioFrame::UpdateLiveMesh(NiShape* shape, bool updateBVH, bool upda
 }
 
 void OutfitStudioFrame::ApplySliders(bool recalcBVH) {
+	glView->BeginAttachedPivotUpdate();
 	for (auto& shape : project->GetWorkNif()->GetShapes())
 		UpdateLiveMesh(shape, recalcBVH, true);
 
 	physicsPreview->UpdateShapes();
+	glView->EndAttachedPivotUpdate();
 
 	bool tMode = glView->GetTransformMode();
 

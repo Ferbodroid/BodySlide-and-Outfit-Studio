@@ -39,6 +39,7 @@ bool wxGLPanel::RestoreMode(UndoStateProject* usp) {
 }
 
 void wxGLPanel::ApplyUndoState(UndoStateProject* usp, bool bUndo, bool bRender) {
+	BeginAttachedPivotUpdate();
 	switch (usp->undoType) {
 		case UndoType::Weight: ApplyUndoWeights(usp, bUndo); break;
 		case UndoType::Mask: ApplyUndoPoints(usp, bUndo, Mesh::UpdateType::Mask, [](Mesh& m, int i, const Vector3& v) { m.mask[i] = v.x; }); break;
@@ -56,6 +57,13 @@ void wxGLPanel::ApplyUndoState(UndoStateProject* usp, bool bUndo, bool bRender) 
 		case UndoType::NodeTransform: ApplyUndoNodeTransform(usp, bUndo); break;
 		case UndoType::BoneEdit: ApplyUndoBoneEdit(usp, bUndo); break;
 	}
+
+	if (usp->undoType == UndoType::VertexPosition) {
+		for (const auto& uss : usp->usss)
+			MarkAttachedPivotDirty(uss.shapeName);
+	}
+
+	EndAttachedPivotUpdate();
 
 	if (bRender) {
 		if (transformMode)

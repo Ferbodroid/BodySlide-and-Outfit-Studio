@@ -2415,6 +2415,15 @@
 				<help>Redo the next undone action.</help>
 			</object>
 			<object class="separator" />
+			<object class="wxMenuItem" name="editPivotAnchors">
+				<label>Edit Pivot Anchors</label>
+				<help>Pick one or more vertices from the selected shapes to define a transform center. Enter commits; Escape cancels.</help>
+			</object>
+			<object class="wxMenuItem" name="editClearPivotAnchors">
+				<label>Clear Pivot Anchors</label>
+				<help>Remove the attached multi-vertex transform center.</help>
+			</object>
+			<object class="separator" />
 			<object class="wxMenuItem" name="btnXMirror">
 				<label>X Mirror\tX</label>
 				<help>Mirror edits across the X axis.</help>
