@@ -15,6 +15,7 @@ See the included LICENSE file
 #include "utils/ConfigurationManager.h"
 #include "ui/wxStateButton.h"
 #include "components/SliderPresets.h"
+#include "components/TransferPreset.h"
 #include "files/HkxFile.h"
 #include "ui/outfitstudio/PartitionTypeChoices.h"
 #include "ui/outfitstudio/SliderDataDialog.h"
@@ -1158,35 +1159,121 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 			report->ChangeValue(anchors.empty() ? _("No pair across X = 0. Try one anchor.") :
 				_("Auto selected source vertices nearest the target centers. These anchors apply only to this transfer."));
 		});
-	// Presets are independent of project names and positions. Require identical vertex indexing.
-	auto signature = [&]() { return std::to_string(TransferTopology(body.size(), surface)); };
+	// Store the source and settings, leaving receiving shapes under user control.
 	const wxString filter = _("Slider Transfer presets (*.stanchors)|*.stanchors");
 	save->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
-		wxFileDialog file(&dialog, _("Save anchor preset"), "", "", filter, wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+		wxFileDialog file(&dialog, _("Save transfer preset"), "", "", filter, wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
 		if (file.ShowModal() != wxID_OK)
 			return;
-		wxString data = "ST1 " + wxString::FromUTF8(signature());
+		TransferPreset preset;
+		preset.source = origin->name.get();
+		preset.reference = origin == ref;
+		preset.mode = mode->GetSelection();
+		preset.replace = overwrite->GetValue();
+		preset.anchors = "ST1 " + std::to_string(TransferTopology(body.size(), surface));
 		for (int id : anchors)
-			data += wxString::Format(" %d", id);
-		wxFile out(file.GetPath(), wxFile::write);
-		if (!out.IsOpened() || !out.Write(data) || !out.Close())
+			preset.anchors += " " + std::to_string(id);
+		for (size_t i = 0; i < names.size(); ++i)
+			if (sliders->IsChecked(i))
+				preset.sliders.insert(names[i]);
+		std::string data;
+		try {
+			data = preset.Encode();
+		}
+		catch (const nlohmann::json::exception&) {
+			wxMessageBox(_("Could not encode preset names as UTF-8."), title, wxOK, &dialog);
+			return;
+		}
+		wxTempFile out;
+		if (!TransferPreset::Decode(data) || !out.Open(file.GetPath()) || !out.Write(data.data(), data.size()) || !out.Commit()) {
 			wxMessageBox(_("Could not save the preset."), title, wxOK, &dialog);
+			return;
+		}
+		wxMessageBox(_("Saved transfer preset: ") + file.GetFilename() + "\n" + anchorLabel->GetLabel()
+			+ wxString::Format(_("\nSelected sliders: %zu"), preset.sliders.size()), title, wxOK, &dialog);
 	});
 	load->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
-		wxFileDialog file(&dialog, _("Load anchor preset"), "", "", filter, wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+		wxFileDialog file(&dialog, _("Load transfer preset"), "", "", filter, wxFD_OPEN | wxFD_FILE_MUST_EXIST);
 		if (file.ShowModal() != wxID_OK)
 			return;
 		wxFile in(file.GetPath());
-		wxString data;
-		if (in.IsOpened() && in.Length() > 0 && in.Length() <= 128 && in.ReadAll(&data)) {
-			auto ids = ReadAnchorPreset(data.ToStdString(), body.size(), surface);
-			if (!ids.empty()) {
-				anchors = std::move(ids);
-				showAnchors();
+		auto length = in.IsOpened() ? in.Length() : -1;
+		if (length <= 0 || length > 1024 * 1024) {
+			wxMessageBox(_("Cannot read preset, file empty or larger than 1 MB: ") + file.GetPath(), title, wxOK, &dialog);
+			return;
+		}
+		std::string data(static_cast<size_t>(length), '\0');
+		if (in.Read(data.data(), data.size()) != length) {
+			wxMessageBox(_("Incomplete preset read: ") + file.GetPath(), title, wxOK, &dialog);
+			return;
+		}
+		auto preset = TransferPreset::Decode(data);
+		if (!preset) {
+			wxMessageBox(_("Invalid transfer preset. Settings unchanged."), title, wxOK, &dialog);
+			return;
+		}
+		const bool legacy = preset->source.empty();
+		int match = wxNOT_FOUND;
+		std::vector<int> ids;
+		for (size_t step = 0; step < sources.size(); ++step) {
+			size_t i = (source->GetSelection() + step) % sources.size();
+			auto* candidate = sources[i];
+			if (!legacy && (preset->source != candidate->name.get() || preset->reference != (candidate == ref)))
+				continue;
+			std::vector<nifly::Triangle> tris;
+			candidate->GetTriangles(tris);
+			auto found = ReadAnchorPreset(preset->anchors, candidate->GetNumVertices(), tris);
+			if (found.empty())
+				continue;
+			if (match != wxNOT_FOUND) {
+				wxMessageBox(_("Several sources match. Select the intended source first."), title, wxOK, &dialog);
 				return;
 			}
+			match = static_cast<int>(i);
+			ids = std::move(found);
+			if (candidate == origin)
+				break;
 		}
-		wxMessageBox(_("Invalid preset or different source topology. Anchors unchanged."), title, wxOK, &dialog);
+		if (match == wxNOT_FOUND) {
+			wxMessageBox(_("No matching source and topology. Settings unchanged.\n") + wxString::FromUTF8(preset->source), title, wxOK, &dialog);
+			return;
+		}
+		if (sources[match] != origin) {
+			std::vector<Vector3> check;
+			if (!geometry(sources[match], check) || check.size() != sources[match]->GetNumVertices()
+				|| (selected.size() == 1 && selected.front() == sources[match])) {
+				wxMessageBox(_("Choose a receiving shape different from the preset source."), title, wxOK, &dialog);
+				return;
+			}
+			source->SetSelection(match);
+			updateSource();
+		}
+		size_t restored = 0;
+		if (!legacy) {
+			mode->SetSelection(preset->mode);
+			overwrite->SetValue(preset->replace);
+			for (size_t i = 0; i < names.size(); ++i) {
+				bool on = preset->sliders.count(names[i]) != 0;
+				sliders->Check(i, on);
+				restored += on;
+			}
+		}
+		anchors = std::move(ids);
+		showAnchors();
+		wxString status = _("Loaded: ") + file.GetFilename() + " - " + source->GetStringSelection() + "\n";
+		if (legacy)
+			status += _("Legacy preset. Only anchors restored.\n");
+		else {
+			status += wxString::Format(_("Restored %zu of %zu sliders. "), restored, preset->sliders.size());
+			status += preset->replace ? _("Replace existing morphs ON.\n") : _("Replace existing morphs OFF.\n");
+		}
+		if (analyze->IsEnabled()) {
+			wxCommandEvent run(wxEVT_BUTTON, analyze->GetId());
+			run.SetEventObject(analyze);
+			analyze->GetEventHandler()->ProcessEvent(run);
+		}
+		report->ChangeValue(status + report->GetValue());
+		report->ShowPosition(0);
 	});
 	// Keep only the fitted motions and part assignments between Analyze and Apply.
 	// A dense per-slider copy of every variant would be expensive on large projects.

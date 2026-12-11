@@ -592,3 +592,22 @@ TEST_CASE("Fit review compares residual with source motion for both source types
 		CHECK(fit[0].fit.NeedsReview());
 	}
 }
+
+#include "components/TransferPreset.h"
+
+TEST_CASE("Transfer presets preserve settings and read legacy anchors", "[Transfer]") {
+	using namespace MeshAnalysis;
+	const std::string legacy = "ST1 18213110940439118376 18061 18076";
+	auto old = TransferPreset::Decode(legacy);
+	REQUIRE(old);
+	CHECK(old->source.empty());
+	CHECK(old->anchors == legacy);
+	TransferPreset original{"3BA", true, 2, true, {"Breasts", "Name with spaces"}, legacy};
+	auto decoded = TransferPreset::Decode(original.Encode());
+	REQUIRE(decoded);
+	CHECK(decoded->Encode() == original.Encode());
+	original.reference = false;
+	CHECK_FALSE(TransferPreset::Decode(original.Encode()));
+	CHECK_FALSE(TransferPreset::Decode("ST2 {}"));
+	CHECK_FALSE(TransferPreset::Decode("ST2 {"));
+}
