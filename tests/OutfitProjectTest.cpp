@@ -2193,6 +2193,45 @@ TEST_CASE("Gizmo transforms use individual origins and the selected mirror plane
 		for (int i = 0; i < mesh.nVerts; ++i)
 			CHECK(mesh.verts[i].x == Catch::Approx(5 + 2 * (initial[i].x - 5)));
 	}
+	SECTION("Explicit asymmetric origins retain rigid mirrored neighborhoods") {
+		brush.SetMirrorPlaneX(5.1f);
+		brush.setMirror(true);
+		mesh.verts[4] = Vector3(7, 0, 0);
+		SECTION("Move preserves both offsets on the reflected shape") {
+			drag.origin = Vector3(7, 0, 0);
+			apply(0);
+			CHECK(mesh.verts[0].x == Catch::Approx(3));
+			CHECK(mesh.verts[2].x == Catch::Approx(7));
+			CHECK(mesh.verts[3].x == Catch::Approx(8));
+			CHECK(mesh.verts[4].x == Catch::Approx(6));
+		}
+		SECTION("Opposite Z rotations about fixed origins") {
+			const float angle = 15.0f * nifly::DEG2RAD;
+			drag.origin = pick.center + Vector3(std::cos(angle), std::sin(angle), 0);
+			apply(1);
+			CHECK(mesh.verts[0].DistanceTo(initial[0]) < 0.0001f);
+			CHECK(mesh.verts[2].DistanceTo(initial[2]) < 0.0001f);
+			CHECK(std::fabs(mesh.verts[1].y) == Catch::Approx(std::sin(angle)));
+			CHECK(mesh.verts[1].y == Catch::Approx(-mesh.verts[3].y));
+			CHECK(mesh.verts[4].y == Catch::Approx(-mesh.verts[3].y));
+		}
+		SECTION("Mirror scale uses the same factor around each origin") {
+			drag.origin = Vector3(16, 0, 0);
+			apply(2);
+			CHECK(mesh.verts[1].x == Catch::Approx(4));
+			CHECK(mesh.verts[3].x == Catch::Approx(10));
+			CHECK(mesh.verts[4].x == Catch::Approx(6));
+		}
+	}
+	SECTION("Mirror scale around a shared pivot on the mirror plane") {
+		brush.ClearInfluenceOrigins();
+		brush.SetMirrorPlaneX(pick.center.x);
+		brush.setMirror(true);
+		drag.origin = Vector3(16, 0, 0);
+		apply(2);
+		for (int i = 0; i < mesh.nVerts; ++i)
+			CHECK(mesh.verts[i].x == Catch::Approx(5 + 2 * (initial[i].x - 5)));
+	}
 	SECTION("Mirror translation reaches the reflected region around X=5") {
 		brush.SetMirrorPlaneX(5);
 		brush.SetInfluenceOrigins({{initial[2], 1.5f}});

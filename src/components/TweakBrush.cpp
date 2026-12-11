@@ -1257,38 +1257,49 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 	};
 
 	if (useInfluenceOrigins) {
+		// Resolve handedness once per origin. A reflected copy is useful when
+		// only one side has anchors; explicit opposite anchors own their radii.
+		bool hasLeft = false, hasRight = false;
+		for (const auto& origin : influenceOrigins) {
+			hasLeft |= origin.position.x < mirrorPlaneX - EPSILON;
+			hasRight |= origin.position.x > mirrorPlaneX + EPSILON;
+		}
+		struct Region {
+			Vector3 center;
+			float radius;
+			bool mirrored;
+		};
+		std::vector<Region> regions;
+		for (const auto& origin : influenceOrigins) {
+			if (origin.radius <= EPSILON)
+				continue;
+			const bool left = origin.position.x < mirrorPlaneX - EPSILON;
+			const bool right = origin.position.x > mirrorPlaneX + EPSILON;
+			regions.push_back({origin.position, origin.radius, bMirror && hasLeft && right});
+			if (bMirror && ((left && !hasRight) || (right && !hasLeft)))
+				regions.push_back({reflectX(origin.position), origin.radius, true});
+		}
 		for (int p = 0; p < meshCache->nCachedPoints; ++p) {
 			const Vector3 start = startState[p];
 			const Vector3 model = m->TransformPosMeshToModel(start);
-			const TweakBrushInfluenceOrigin* nearest = nullptr;
+			const Region* nearest = nullptr;
 			float bestDistance = std::numeric_limits<float>::infinity();
-			bool mirrored = false;
-			for (const auto& origin : influenceOrigins) {
-				if (origin.radius <= EPSILON)
-					continue;
-				const float directDistance = model.DistanceTo(origin.position);
-				const float mirrorDistance = bMirror ? reflectX(model).DistanceTo(origin.position) : std::numeric_limits<float>::infinity();
-				const float distance = std::min(directDistance, mirrorDistance);
-				const bool oppositeSide = (model.x - mirrorPlaneX) * (pick.origin.x - mirrorPlaneX) < 0.0f;
-				const bool useMirror = mirrorDistance < directDistance || (bMirror && mirrorDistance == directDistance && oppositeSide);
-				// A vertex in overlapping regions is transformed once. Prefer the
-				// nearest origin, then the matching side for symmetric mirror pairs.
-				if (distance > origin.radius || distance > bestDistance)
-					continue;
-				if (distance == bestDistance && (mirrored == oppositeSide || useMirror != oppositeSide))
-					continue;
-				bestDistance = distance;
-				nearest = &origin;
-				mirrored = useMirror;
+			for (const auto& region : regions) {
+				const float distance = model.DistanceTo(region.center);
+				if (distance <= region.radius && distance < bestDistance) {
+					nearest = &region;
+					bestDistance = distance;
+				}
 			}
 			Vector3 end = start;
 			if (nearest) {
-				const Vector3 source = mirrored ? reflectX(model) : model;
-				Vector3 target = nearest->position + xform * (source - nearest->position);
-				if (mirrored)
-					target = reflectX(target);
-				if (bMirror && fabs(model.x - mirrorPlaneX) <= EPSILON)
-					target.x = mirrorPlaneX;
+				Vector3 offset = model - nearest->center;
+				if (nearest->mirrored)
+					offset.x = -offset.x;
+				Vector3 transformed = xform * offset;
+				if (nearest->mirrored)
+					transformed.x = -transformed.x;
+				const Vector3 target = nearest->center + transformed;
 				const float weight = m->mask ? 1.0f - m->mask[p] : 1.0f;
 				end += m->TransformDiffModelToMesh(target - model) * weight;
 			}

@@ -502,6 +502,8 @@ OutfitStudioFrame::OutfitStudioFrame(const wxPoint& pos, const wxSize& size) {
 	projectNotes = (wxTextCtrl*)FindWindowByName("projectNotes");
 	Bind(wxEVT_MENU, [this](wxCommandEvent& event) {
 		glView->SetIndividualOrigins(event.IsChecked());
+		menuBar->Check(XRCID("editIndividualOrigins"), event.IsChecked());
+		toolBarV->ToggleTool(XRCID("editIndividualOrigins"), event.IsChecked());
 	}, XRCID("editIndividualOrigins"));
 	if (meshTabButton) {
 		meshTabButton->SetCheck();

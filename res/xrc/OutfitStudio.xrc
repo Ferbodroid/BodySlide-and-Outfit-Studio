@@ -233,6 +233,12 @@
 								<bitmap2 default_size="24,24">$(AppDir)\res\images\Pivot_d.svg</bitmap2>
 								<toggle>1</toggle>
 							</object>
+							<object class="tool" name="editIndividualOrigins">
+								<label>Individual Origins</label>
+								<tooltip>Toggle between individual cyan origins and the shared orange pivot.</tooltip>
+								<bitmap default_size="24,24">$(AppDir)\res\images\IndividualOrigins.svg</bitmap>
+								<toggle>1</toggle>
+							</object>
 							<object class="tool" name="btnEditPivotAnchors">
 								<label>Edit Pivot Anchors</label>
 								<tooltip>Select vertices to create or update individual-origin influence regions. Enter commits; Escape cancels.</tooltip>
