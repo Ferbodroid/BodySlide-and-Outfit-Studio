@@ -130,9 +130,9 @@ jobs:
           if (!(Test-Path "$root/include/fbxsdk.h")) {
             $root = "$env:ProgramFiles/Autodesk/FBX/FBX SDK/2020.3.12"
           }
-          foreach ($file in 'include/fbxsdk.h','lib/vs2022/x64/release/libfbxsdk-mt.lib','lib/vs2022/x64/release/libxml2-mt.lib','lib/vs2022/x64/release/zlib-mt.lib') {
-            if (!(Test-Path "$root/$file")) { throw "Missing $root/$file" }
-          }
+          if (!(Test-Path "$root/include/fbxsdk.h")) { throw "Missing SDK headers under $root" }
+          Get-ChildItem -LiteralPath $root -Recurse -Filter *.lib -File |
+            ForEach-Object { Write-Host $_.FullName }
           "FBXSDK_ROOT=$root" >> $env:GITHUB_ENV
 
       - name: Configure CMake
@@ -148,6 +148,14 @@ jobs:
             -DBSOS_BUILD_TESTS=ON `
             -DBSOS_ENABLE_FBXSDK=ON `
             -DBSOS_REQUIRE_FBXSDK=ON
+
+      - name: Verify static FBX SDK selection
+        shell: pwsh
+        run: |
+          $line = Select-String '^FBXSDK_LIBRARY_RELEASE:FILEPATH=' build/windows-x64-relwithdebinfo/CMakeCache.txt
+          $library = ($line.Line -split '=', 2)[1]
+          if ((Split-Path $library -Leaf) -ne 'libfbxsdk-mt.lib') { throw "Expected static MT FBX SDK, found $library" }
+          Write-Host "Selected $library"
 
       - name: Build
         shell: pwsh
