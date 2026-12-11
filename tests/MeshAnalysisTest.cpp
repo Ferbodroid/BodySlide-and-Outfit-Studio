@@ -565,3 +565,18 @@ TEST_CASE("Anchor presets reject changed topology and invalid vertex lists", "[M
 	for (auto bad : {"", "0 0", "3", "-1", "0 1 2", "0 extra", "0 1 extra"})
 		CHECK(ReadAnchorPreset(prefix + bad, 3, tris).empty());
 }
+
+TEST_CASE("Transfer preserves a stationary side and rejects invalid geometry", "[MeshAnalysis][Transfer]") {
+	using namespace MeshAnalysis;
+	std::vector<Vector3> source{{-2,0,0},{2,0,0},{3,0,0},{2,1,0}};
+	std::vector<Vector3> movement{{},{0,1,0},{0,1,0},{0,1,0}};
+	std::vector<RigidMotion> fit;
+	REQUIRE(FitTransfer(source, {{1,2,3}}, movement, {0,1}, TransferMode::Centroid, true, fit));
+	CHECK(fit[0].Delta({-3,2,1}).IsZero());
+	CHECK((fit[1].Delta({3,2,1}) - Vector3(0,1,0)).IsZero(true));
+	CHECK_FALSE(FitTransfer(source, {}, movement, {0,0}, TransferMode::Move, false, fit));
+	movement[0].x = NAN;
+	CHECK_FALSE(FitTransfer(source, {}, movement, {0}, TransferMode::Move, false, fit));
+	std::vector<size_t> groups;
+	CHECK_FALSE(AssignTransferParts(movement, {}, {source[0], source[1]}, groups));
+}

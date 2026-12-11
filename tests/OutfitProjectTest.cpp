@@ -2280,3 +2280,19 @@ TEST_CASE("Gizmo transforms use individual origins and the selected mirror plane
 		CHECK(mesh.verts[4].x == Catch::Approx(14));
 	}
 }
+
+TEST_CASE("Rest-space slider undo and redo work without a viewport mesh", "[OutfitProject][Transfer]") {
+	ProjectFixture f;
+	UndoStateProject step;
+	const Vector3 movement(1, -2, 3);
+	REQUIRE(f.ops.ChangeSliderDeltas(f.skirt, "Grow", {{0, movement}}, step).ok);
+	f.host.meshes.clear();
+	std::vector<Vector3> data;
+	f.ops.ApplyShapeEdits(step, true);
+	REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Grow", data).ok);
+	REQUIRE_FALSE(data.empty());
+	CHECK(data.front().IsZero(true));
+	f.ops.ApplyShapeEdits(step, false);
+	REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Grow", data).ok);
+	CHECK((data.front() - movement).IsZero(true));
+}

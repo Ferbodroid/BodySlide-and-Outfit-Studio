@@ -1019,11 +1019,11 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 	choices->Add(new wxStaticText(&dialog, wxID_ANY, _("Whole pieces, including masked vertices.")), 0, wxTOP, 5);
 	std::vector<std::string> names;
 	for (size_t i = 0; i < project->SliderCount(); i++)
-		if (!project->SliderZap(i) && !project->SliderUV(i)) {
+		if (!project->SliderZap(i) && !project->SliderUV(i) && !project->SliderClamp(i) && !project->SliderToggle(i)) {
 			names.push_back(project->GetSliderName(i));
 			sliders->Append(wxString::FromUTF8(names.back()));
 		}
-	active->Enable(editor.bEditSlider);
+	active->Enable(editor.bEditSlider && std::find(names.begin(), names.end(), editor.activeSlider) != names.end());
 	auto* report = new wxTextCtrl(&dialog, wxID_ANY, "", wxDefaultPosition, dialog.FromDIP(wxSize(560, 155)),
 								  wxTE_MULTILINE | wxTE_READONLY | wxHSCROLL);
 	layout->Add(report, 1, wxEXPAND | wxALL, 10);
@@ -1098,7 +1098,7 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 			Target t{};
 			t.shape = shape;
 			t.toLocal = project->GetWorkAnim()->GetTransformGlobalToShape(shape);
-			if (!geometry(shape, t.points)) {
+			if (!geometry(shape, t.points) || t.points.size() != shape->GetNumVertices()) {
 				targets.clear();
 				break;
 			}
@@ -1176,7 +1176,7 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 			return;
 		wxFile in(file.GetPath());
 		wxString data;
-		if (in.IsOpened() && in.Length() <= 128 && in.ReadAll(&data)) {
+		if (in.IsOpened() && in.Length() > 0 && in.Length() <= 128 && in.ReadAll(&data)) {
 			auto ids = ReadAnchorPreset(data.ToStdString(), body.size(), surface);
 			if (!ids.empty()) {
 				anchors = std::move(ids);
@@ -1190,13 +1190,15 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 	// A dense per-slider copy of every variant would be expensive on large projects.
 	using Changes = std::unordered_map<uint16_t, Vector3>;
 	auto calculate = [&](const Batch& batch, const Target& t, Changes* changes, double& rms) {
+		if (!overwrite->GetValue() && project->SliderDataIsExternal(batch.name, t.shape))
+			return false;
 		std::vector<Vector3> previous;
 		if (!ops.GetSliderDeltas(t.shape, batch.name, previous).ok || previous.size() != t.points.size())
 			return false;
 		double sum = 0;
 		bool moved = false, different = false;
 		for (size_t i = 0; i < previous.size(); i++) {
-			if (!overwrite->GetValue() && !previous[i].IsZero(true))
+			if (!overwrite->GetValue() && !previous[i].IsZero())
 				return false;
 			auto delta = t.toLocal.ApplyTransformToDiff(batch.motions[t.groups[i]].Delta(t.points[i]));
 			auto diff = delta - previous[i];
@@ -1219,8 +1221,22 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 		std::vector<Vector3> pivots;
 		for (int id : anchors)
 			pivots.push_back(body[id]);
+		// Different NIF shapes can share one morph target. Editing either would
+		// also affect the other, including a possible master or unselected shape.
+		std::map<std::string, size_t> usage;
+		auto targetName = [&](NiShape* shape) {
+			const std::string name = shape->name.get();
+			std::string key = project->ShapeToTarget(name);
+			return key.empty() ? name : key;
+		};
+		for (auto* shape : sources)
+			usage[targetName(shape)]++;
 		wxString text;
 		for (auto& t : targets) {
+			if (usage[targetName(t.shape)] > 1) {
+				report->ChangeValue(wxString::FromUTF8(t.shape->name.get()) + _(": shared morph target. Assign a unique target before transferring."));
+				return;
+			}
 			std::vector<Triangle> triangles;
 			t.shape->GetTriangles(triangles);
 			if (!AssignTransferParts(t.points, triangles, pivots, t.groups)) {
@@ -1241,8 +1257,11 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 			Batch batch;
 			batch.name = names[i];
 			std::vector<Vector3> delta;
-			if (!ops.GetSliderDeltas(origin, batch.name, delta).ok || delta.size() != body.size())
-				continue;
+			if (!ops.GetSliderDeltas(origin, batch.name, delta).ok || delta.size() != body.size()) {
+				report->ChangeValue(wxString::FromUTF8(batch.name) + _(": could not read source morph."));
+				plan.clear();
+				return;
+			}
 			for (auto& d : delta)
 				d = toGlobal.ApplyTransformToDiff(d);
 			if (std::all_of(delta.begin(), delta.end(), [](const Vector3& d) { return d.IsZero(true); }))
@@ -1271,7 +1290,7 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 		if (!requested)
 			summary += _("Choose at least one position slider.\n");
 		else if (!overwrite->GetValue())
-			summary += _("Existing morphs are protected. Empty or unchanged transfers are skipped.\n");
+			summary += _("Existing and linked morphs are protected. Empty or unchanged transfers are skipped.\n");
 		if (plan.size() > 40)
 			summary += _("Only the last 40 sliders can be undone. Save a copy first.\n");
 		report->ChangeValue(summary + text);
@@ -1279,7 +1298,7 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 		apply->Enable(!plan.empty());
 	});
 	updateSource();
-	selectSliders(editor.bEditSlider ? active : checked);
+	selectSliders(editor.bEditSlider ? (active->IsEnabled() ? active : clear) : checked);
 	dialog.SetSizerAndFit(layout);
 	if (dialog.ShowModal() != wxID_OK || !apply->IsEnabled() || plan.empty())
 		return;
@@ -1294,7 +1313,7 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 		if (overwrite->GetValue())
 			message += _("\nExisting target morphs listed in the analysis will be replaced.");
 		if (external)
-			message += wxString::Format(_("\n%zu linked morphs will become local copies, overriding inherited data."), external);
+			message += wxString::Format(_("\n%zu linked morphs will become local copies. Undo restores movement but does not restore links."), external);
 		if (plan.size() > 40)
 			message += _("\nOnly the last 40 steps can be undone.");
 		if (wxMessageBox(message, title, wxYES_NO | wxNO_DEFAULT | wxICON_WARNING, this) != wxYES)
@@ -1336,7 +1355,7 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 	if (external)
 		HighlightSliderData();
 	if (!failure.empty())
-		wxMessageBox(failure + _("\nTransfer stopped. Completed slider changes can be undone."), title, wxOK | wxICON_WARNING, this);
+		wxMessageBox(failure + _("\nTransfer stopped. Check completed changes before saving."), title, wxOK | wxICON_WARNING, this);
 }
 
 void OutfitStudioFrame::OnSliderRigidify(wxCommandEvent& WXUNUSED(event)) {

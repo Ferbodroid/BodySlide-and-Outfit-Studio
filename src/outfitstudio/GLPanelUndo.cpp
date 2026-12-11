@@ -9,6 +9,7 @@ See the included LICENSE file
 #include "OutfitStudioFrame.h"
 
 #include <cmath>
+#include <algorithm>
 #include <cstdlib>
 #include <iterator>
 #include <sstream>
@@ -16,6 +17,14 @@ See the included LICENSE file
 using namespace nifly;
 
 bool wxGLPanel::RestoreMode(UndoStateProject* usp) {
+	// Direct slider deltas need no edit-mode switch. Otherwise Ctrl+Z only
+	// selects the next slider on the first press of every batch undo step.
+	if (usp->undoType == UndoType::VertexPosition && !usp->sliderName.empty() && !usp->usss.empty()
+		&& std::all_of(usp->usss.begin(), usp->usss.end(), [](const UndoStateShape& state) {
+			return !state.restDiffs.empty() && state.pointStartState.empty() && state.pointEndState.empty();
+		}))
+		return false;
+
 	bool modeChanged = false;
 	UndoType undoType = usp->undoType;
 	if (undoType == UndoType::VertexPosition && os->editor.activeSlider != usp->sliderName) {

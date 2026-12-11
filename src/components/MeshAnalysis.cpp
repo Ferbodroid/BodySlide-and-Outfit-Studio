@@ -935,7 +935,12 @@ std::vector<int> DetectTransferAnchors(const std::vector<Vector3>& source, const
 
 bool AssignTransferParts(const std::vector<Vector3>& target, const std::vector<Triangle>& triangles,
 						 const std::vector<Vector3>& pivots, std::vector<size_t>& owner) {
-	if (target.empty() || pivots.empty() || pivots.size() > 2)
+	// Welding hashes positions into signed integer cells of width 0.0001.
+	auto invalid = [](const Vector3& p) {
+		return !(std::abs(p.x) < 9e14f && std::abs(p.y) < 9e14f && std::abs(p.z) < 9e14f);
+	};
+	if (target.empty() || pivots.empty() || pivots.size() > 2
+		|| std::any_of(target.begin(), target.end(), invalid) || std::any_of(pivots.begin(), pivots.end(), invalid))
 		return false;
 	owner.assign(target.size(), 0);
 	if (pivots.size() == 2) {
@@ -967,7 +972,10 @@ bool FitTransfer(const std::vector<Vector3>& body, const std::vector<Triangle>& 
 				 const std::vector<Vector3>& delta, const std::vector<int>& anchors,
 				 TransferMode mode, bool master, std::vector<RigidMotion>& motions) {
 	motions.clear();
-	if (anchors.empty() || anchors.size() > 2 || delta.size() != body.size())
+	if (anchors.empty() || anchors.size() > 2 || delta.size() != body.size()
+		|| (anchors.size() == 2 && anchors[0] == anchors[1])
+		|| std::any_of(delta.begin(), delta.end(), [](const Vector3& v) { return !std::isfinite(v.length2()); })
+		|| std::any_of(body.begin(), body.end(), [](const Vector3& v) { return !std::isfinite(v.length2()); }))
 		return false;
 	std::vector<Vector3> pivots;
 	for (int a : anchors) {
@@ -984,18 +992,20 @@ bool FitTransfer(const std::vector<Vector3>& body, const std::vector<Triangle>& 
 		for (size_t k = 0; k < anchors.size(); k++) {
 			RigidMotion motion;
 			std::vector<Vector3> from, to;
+			bool stationary = true;
 			double sum[3]{};
 			for (size_t i = 0; i < body.size(); i++) {
 				if (groups[i] != k)
 					continue;
 				from.push_back(body[i]);
 				to.push_back(body[i] + delta[i]);
+				stationary &= delta[i].IsZero();
 				sum[0] += delta[i].x;
 				sum[1] += delta[i].y;
 				sum[2] += delta[i].z;
 			}
 			motion.fit.samples = from.size();
-			if (mode == TransferMode::Move) {
+			if (mode == TransferMode::Move || stationary) {
 				motion.movement = Vector3(float(sum[0] / from.size()), float(sum[1] / from.size()), float(sum[2] / from.size()));
 			}
 			else {
@@ -1030,12 +1040,14 @@ bool FitTransfer(const std::vector<Vector3>& body, const std::vector<Triangle>& 
 		std::set<int> patch{a};
 		std::vector<int> frontier{a};
 		std::vector<Vector3> from, to;
+		bool stationary = delta[a].IsZero();
 		for (int ring = 1; ; ring++) {
 			std::vector<int> next;
 			for (int v : frontier)
 				for (int n : neighbors[v])
 					if (patch.insert(n).second) {
 						next.push_back(n);
+						stationary &= delta[n].IsZero();
 						from.push_back(body[n] - body[a]);
 						to.push_back((body[n] - body[a]) + (delta[n] - delta[a]));
 					}
@@ -1048,7 +1060,7 @@ bool FitTransfer(const std::vector<Vector3>& body, const std::vector<Triangle>& 
 
 		SimilarityTransform fit;
 		const size_t count = from.size();
-		if (mode != TransferMode::Move) {
+		if (mode != TransferMode::Move && !stationary) {
 			from.emplace_back();
 			to.emplace_back();
 			// Opposite pairs force both centroids to zero without changing the anchored objective.
