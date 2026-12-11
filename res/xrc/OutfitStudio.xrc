@@ -235,7 +235,7 @@
 							</object>
 							<object class="tool" name="editIndividualOrigins">
 								<label>Individual Origins</label>
-								<tooltip>Transform each influence region around its pivot anchor.</tooltip>
+								<tooltip>Set a positive Origin Radius for each active anchor. X Mirror reflects a lone active anchor across model X = 0.</tooltip>
 								<bitmap default_size="24,24">$(AppDir)\res\images\IndividualOrigins.svg</bitmap>
 								<toggle>1</toggle>
 							</object>
@@ -2456,7 +2456,7 @@
 			<object class="separator" />
 			<object class="wxMenuItem" name="editIndividualOrigins">
 				<label>Individual Origins</label>
-				<help>Transform each influence region around its pivot anchor.</help>
+				<help>Set a positive Origin Radius for each active anchor. X Mirror reflects a lone active anchor across model X = 0.</help>
 				<checkable>1</checkable>
 			</object>
 			<object class="wxMenuItem" name="editShowOriginAxes">

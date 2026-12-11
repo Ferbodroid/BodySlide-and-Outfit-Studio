@@ -1152,6 +1152,26 @@ TB_XForm::TB_XForm() {
 
 TB_XForm::~TB_XForm() {}
 
+bool TB_XForm::ConfigureIndividualOrigins(const std::vector<TweakBrushInfluenceOrigin>& origins, int selected, float centerX) {
+	// A lone pivot is also the gizmo center. Reflect it about model X=0 instead.
+	// Multiple active pivots retain their shared mirror plane.
+	useInfluenceOrigins = true;
+	influenceOrigins.clear();
+	int active = -1;
+	for (size_t i = 0; i < origins.size(); i++) {
+		if (!(origins[i].radius > EPSILON))
+			continue;
+		if (selected == static_cast<int>(i))
+			active = static_cast<int>(influenceOrigins.size());
+		influenceOrigins.push_back(origins[i]);
+	}
+	if (influenceOrigins.empty())
+		return false;
+	mirrorPlaneX = influenceOrigins.size() == 1 ? 0.0f : centerX;
+	mirrorFromRight = active >= 0 && influenceOrigins[active].position.x > mirrorPlaneX;
+	return true;
+}
+
 void TB_XForm::GetWorkingPlane(Vector3& outPlaneNormal, float& outPlaneDist) {
 	outPlaneNormal = pick.normal;
 	outPlaneDist = pick.origin.dot(pick.normal);
@@ -1265,6 +1285,8 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 		// only one side has anchors; explicit opposite anchors own their radii.
 		bool hasLeft = false, hasRight = false;
 		for (const auto& origin : influenceOrigins) {
+			if (origin.radius <= EPSILON)
+				continue;
 			hasLeft |= origin.position.x < mirrorPlaneX - EPSILON;
 			hasRight |= origin.position.x > mirrorPlaneX + EPSILON;
 		}

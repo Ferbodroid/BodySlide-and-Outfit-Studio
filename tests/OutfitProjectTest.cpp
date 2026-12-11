@@ -2296,3 +2296,54 @@ TEST_CASE("Rest-space slider undo and redo work without a viewport mesh", "[Outf
 	REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Grow", data).ok);
 	CHECK((data.front() - movement).IsZero(true));
 }
+
+TEST_CASE("Individual origin setup chooses the mirror plane before a gizmo stroke", "[GizmoOrigins]") {
+	Mesh mesh;
+	mesh.nVerts = 4;
+	mesh.verts = std::make_unique<Vector3[]>(4);
+	mesh.verts[0] = {-3,0,0};
+	mesh.verts[1] = {-4,0,0};
+	mesh.verts[2] = {3,0,0};
+	mesh.verts[3] = {4,0,0};
+	TB_XForm brush;
+	brush.setMirror(true);
+	brush.SetFrame({}, false);
+	TweakPickInfo start{}, end{};
+	start.center = {3,0,0};
+	start.origin = {4,0,0};
+	start.view = {1,0,0};
+	start.normal = {0,0,1};
+	end.origin = {5,0,0};
+	UndoStateProject undo;
+	undo.usss.resize(1);
+	auto run = [&](int type) {
+		brush.SetXFormType(type);
+		brush.strokeInit({&mesh}, start, undo);
+		brush.brushAction(&mesh, end, nullptr, 0, undo.usss[0]);
+	};
+	SECTION("Single off-center anchor reflects translation") {
+		REQUIRE(brush.ConfigureIndividualOrigins({{start.center, 1.5f}}, 0, start.center.x));
+		run(0);
+		CHECK(mesh.verts[0].x == Catch::Approx(-4));
+		CHECK(mesh.verts[2].x == Catch::Approx(4));
+	}
+	SECTION("A disabled opposite anchor does not suppress reflected rotation") {
+		REQUIRE(brush.ConfigureIndividualOrigins({{{-3,0,0},0}, {start.center,1.5f}}, 1, 0));
+		end.origin = {3,1,0};
+		run(1);
+		CHECK(mesh.verts[1].DistanceTo({-3,1,0}) < 1e-4f);
+		CHECK(mesh.verts[3].DistanceTo({3,1,0}) < 1e-4f);
+	}
+	SECTION("Selected right anchor drives both sides without normal orientation") {
+		REQUIRE(brush.ConfigureIndividualOrigins({{{-3,0,0},0.5f}, {start.center,0.5f}}, 1, 0));
+		run(0);
+		CHECK(mesh.verts[0].x == Catch::Approx(-4));
+		CHECK(mesh.verts[2].x == Catch::Approx(4));
+		CHECK(mesh.verts[3].x == Catch::Approx(4));
+	}
+	SECTION("No positive radius means no stroke or fallback whole-mesh transform") {
+		REQUIRE_FALSE(brush.ConfigureIndividualOrigins({{start.center,0}}, 0, start.center.x));
+		run(0);
+		CHECK(mesh.verts[2].x == Catch::Approx(3));
+	}
+}

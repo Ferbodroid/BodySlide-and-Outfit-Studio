@@ -404,6 +404,7 @@ public:
 		aligned = enabled;
 		mirrorFromRight = fromRight;
 	}
+	bool ConfigureIndividualOrigins(const std::vector<TweakBrushInfluenceOrigin>& origins, int selected, float centerX);
 	void SetMirrorPlaneX(float x) { mirrorPlaneX = x; }
 	void SetInfluenceOrigins(const std::vector<TweakBrushInfluenceOrigin>& origins) {
 		influenceOrigins = origins;

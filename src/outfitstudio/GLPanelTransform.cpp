@@ -96,14 +96,7 @@ bool wxGLPanel::StartTransform(const wxPoint& screenPos) {
 
 	std::string mname = hitMesh->shapeName;
 	const bool aligned = normalOrientation && !nodesMode && !bonesMode && !attachedPivotAnchors.empty();
-	bool mirrorFromRight = false;
-	if (aligned && individualOrigins) {
-		const auto& anchor = attachedPivotAnchors[static_cast<size_t>(selectedPivotAnchorIndex) < attachedPivotAnchors.size() ? selectedPivotAnchorIndex : 0];
-		Mesh* mesh = gls.GetMesh(anchor.shapeName);
-		if (mesh && anchor.vertexIndex >= 0 && anchor.vertexIndex < mesh->nVerts)
-			mirrorFromRight = mesh->TransformPosMeshToModel(mesh->verts[anchor.vertexIndex]).x > xformCenter.x;
-	}
-	translateBrush.SetFrame(gizmoFrame, aligned, mirrorFromRight);
+	translateBrush.SetFrame(gizmoFrame, aligned);
 	if (aligned) {
 		const bool uniform = mname == "ScaleUniformMesh";
 		const int type = uniform ? 3 : mname.find("Rotate") != std::string::npos ? 1 :
@@ -200,11 +193,14 @@ bool wxGLPanel::StartTransform(const wxPoint& screenPos) {
 	if (!nodesMode && !bonesMode) {
 		std::vector<TweakBrushInfluenceOrigin> influenceOrigins;
 		influenceOrigins.reserve(attachedPivotAnchors.size());
+		int selectedOrigin = -1;
 		for (size_t i = 0; i < attachedPivotAnchors.size(); ++i) {
 			const auto& anchor = attachedPivotAnchors[i];
 			Mesh* anchorMesh = gls.GetMesh(anchor.shapeName);
 			if (!anchorMesh || anchor.vertexIndex < 0 || anchor.vertexIndex >= anchorMesh->nVerts)
 				continue;
+			if (static_cast<int>(i) == selectedPivotAnchorIndex)
+				selectedOrigin = static_cast<int>(influenceOrigins.size());
 			influenceOrigins.push_back({
 				anchorMesh->TransformPosMeshToModel(anchorMesh->verts[anchor.vertexIndex]),
 				anchor.radius, aligned ? anchorFrames.at(i) : GizmoFrame{}
@@ -213,8 +209,11 @@ bool wxGLPanel::StartTransform(const wxPoint& screenPos) {
 		translateBrush.SetMirrorPlaneX(attachedPivotAnchors.empty() ? 0.0f : xformCenter.x);
 		if (!individualOrigins || attachedPivotAnchors.empty())
 			translateBrush.ClearInfluenceOrigins();
-		else
-			translateBrush.SetInfluenceOrigins(influenceOrigins);
+		else if (!translateBrush.ConfigureIndividualOrigins(influenceOrigins, selectedOrigin, xformCenter.x)) {
+			// The viewport holds mouse capture here. Avoid opening a modal dialog during a drag.
+			os->statusBar->SetStatusText(_("Use Origin Radius to give at least one pivot anchor a positive radius before transforming."), 0);
+			return false;
+		}
 
 		activeStroke = std::make_unique<TweakStroke>(gls.GetActiveMeshes(), &translateBrush, *os->editor.undoHistory.PushState());
 
