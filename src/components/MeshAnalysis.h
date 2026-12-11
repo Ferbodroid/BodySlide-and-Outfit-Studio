@@ -215,6 +215,24 @@ struct TransferFit {
 	double maximum = 0;
 };
 
+struct RigidMotion {
+	nifly::Vector3 pivot, movement;
+	SimilarityTransform turn;
+	TransferFit fit;
+	nifly::Vector3 Delta(const nifly::Vector3& point) const;
+};
+
+// Vertex numbers are reusable only on matching indexed topology.
+uint64_t TransferTopology(size_t count, const std::vector<nifly::Triangle>& triangles);
+std::vector<int> ReadAnchorPreset(const std::string& data, size_t count, const std::vector<nifly::Triangle>& triangles);
+std::vector<int> DetectTransferAnchors(const std::vector<nifly::Vector3>& source,
+									   const std::vector<nifly::Vector3>& target, bool paired);
+bool AssignTransferParts(const std::vector<nifly::Vector3>& target, const std::vector<nifly::Triangle>& triangles,
+						 const std::vector<nifly::Vector3>& pivots, std::vector<size_t>& owner);
+bool FitTransfer(const std::vector<nifly::Vector3>& body, const std::vector<nifly::Triangle>& surface,
+				 const std::vector<nifly::Vector3>& delta, const std::vector<int>& anchors,
+				 TransferMode mode, bool master, std::vector<RigidMotion>& motions);
+
 // All inputs in one coordinate space. Output is the desired morph, independent of existing target data.
 bool TransferRigidSlider(const std::vector<nifly::Vector3>& body, const std::vector<nifly::Triangle>& surface,
 						 const std::vector<nifly::Vector3>& delta, const std::vector<int>& anchors,

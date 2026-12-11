@@ -15,6 +15,7 @@ See the included LICENSE file
 #include <functional>
 #include <map>
 #include <set>
+#include <sstream>
 #include <unordered_set>
 
 using namespace nifly;
@@ -877,20 +878,154 @@ bool HasArea(const std::vector<Vector3>& offsets) {
 }
 }
 
-bool TransferRigidSlider(const std::vector<Vector3>& body, const std::vector<Triangle>& surface,
-						 const std::vector<Vector3>& delta, const std::vector<int>& anchors,
-						 const std::vector<Vector3>& target, const std::vector<Triangle>& triangles,
-						 TransferMode mode, std::vector<Vector3>& desired, std::vector<TransferFit>& fits) {
-	desired.clear();
-	fits.clear();
-	if (anchors.empty() || anchors.size() > 2 || target.empty() || delta.size() != body.size())
+
+uint64_t TransferTopology(size_t count, const std::vector<Triangle>& triangles) {
+	uint64_t hash = 14695981039346656037ULL ^ count;
+	for (const auto& t : triangles)
+		for (auto v : {t.p1, t.p2, t.p3})
+			hash = (hash ^ v) * 1099511628211ULL;
+	return hash;
+}
+
+std::vector<int> ReadAnchorPreset(const std::string& data, size_t count, const std::vector<Triangle>& triangles) {
+	std::istringstream input(data);
+	std::string version, hash;
+	if (!(input >> version >> hash) || version != "ST1" || hash != std::to_string(TransferTopology(count, triangles)))
+		return {};
+	std::vector<int> ids;
+	while (input >> std::ws && !input.eof()) {
+		int id;
+		if (!(input >> id) || id < 0 || size_t(id) >= count || ids.size() >= 2 || (!ids.empty() && id == ids.front()))
+			return {};
+		ids.push_back(id);
+	}
+	return ids;
+}
+
+std::vector<int> DetectTransferAnchors(const std::vector<Vector3>& source, const std::vector<Vector3>& target, bool paired) {
+	std::vector<int> anchors;
+	for (int side = 0; side < (paired ? 2 : 1); side++) {
+		Vector3 mean;
+		size_t count = 0;
+		for (auto& v : target)
+			if (!paired || (v.x > 0) == (side == 1)) {
+				mean += v;
+				count++;
+			}
+		if (!count)
+			return {};
+		mean /= static_cast<float>(count);
+		float best = FLT_MAX;
+		int id = -1;
+		for (size_t i = 0; i < source.size(); i++) {
+			if (paired && (source[i].x > 0) != (side == 1))
+				continue;
+			float distance = (source[i] - mean).length2();
+			if (distance < best) {
+				best = distance;
+				id = static_cast<int>(i);
+			}
+		}
+		if (id < 0)
+			return {};
+		anchors.push_back(id);
+	}
+	return anchors;
+}
+
+bool AssignTransferParts(const std::vector<Vector3>& target, const std::vector<Triangle>& triangles,
+						 const std::vector<Vector3>& pivots, std::vector<size_t>& owner) {
+	if (target.empty() || pivots.empty() || pivots.size() > 2)
 		return false;
-	for (int a : anchors)
+	owner.assign(target.size(), 0);
+	if (pivots.size() == 2) {
+		int count = 0;
+		auto parts = ConnectedParts(target, triangles, 0.0001f, nullptr, &count);
+		std::vector<Vector3> sums(count);
+		std::vector<int> sizes(count);
+		for (size_t i = 0; i < target.size(); i++) {
+			sums[parts[i]] += target[i];
+			sizes[parts[i]]++;
+		}
+		const auto mid = (pivots[0] + pivots[1]) * 0.5f;
+		const auto axis = pivots[1] - pivots[0];
+		for (size_t i = 0; i < target.size(); i++) {
+			int k = parts[i];
+			owner[i] = (sums[k] - mid * static_cast<float>(sizes[k])).dot(axis) > 0 ? 1 : 0;
+		}
+	}
+	return pivots.size() == 1 || (std::find(owner.begin(), owner.end(), 0) != owner.end()
+		&& std::find(owner.begin(), owner.end(), 1) != owner.end());
+}
+
+Vector3 RigidMotion::Delta(const Vector3& point) const {
+	const auto offset = point - pivot;
+	return movement + (turn.Apply(offset) - offset);
+}
+
+bool FitTransfer(const std::vector<Vector3>& body, const std::vector<Triangle>& surface,
+				 const std::vector<Vector3>& delta, const std::vector<int>& anchors,
+				 TransferMode mode, bool master, std::vector<RigidMotion>& motions) {
+	motions.clear();
+	if (anchors.empty() || anchors.size() > 2 || delta.size() != body.size())
+		return false;
+	std::vector<Vector3> pivots;
+	for (int a : anchors) {
 		if (a < 0 || static_cast<size_t>(a) >= body.size())
 			return false;
+		pivots.push_back(body[a]);
+	}
+
+	if (master) {
+		// A manual master describes one whole rigid movement per side, including artistic offsets.
+		std::vector<size_t> groups;
+		if (!AssignTransferParts(body, surface, pivots, groups))
+			return false;
+		for (size_t k = 0; k < anchors.size(); k++) {
+			RigidMotion motion;
+			std::vector<Vector3> from, to;
+			double sum[3]{};
+			for (size_t i = 0; i < body.size(); i++) {
+				if (groups[i] != k)
+					continue;
+				from.push_back(body[i]);
+				to.push_back(body[i] + delta[i]);
+				sum[0] += delta[i].x;
+				sum[1] += delta[i].y;
+				sum[2] += delta[i].z;
+			}
+			motion.fit.samples = from.size();
+			if (mode == TransferMode::Move) {
+				motion.movement = Vector3(float(sum[0] / from.size()), float(sum[1] / from.size()), float(sum[2] / from.size()));
+			}
+			else {
+				auto spread = [](std::vector<Vector3> points) {
+					auto origin = points.front();
+					for (auto& point : points)
+						point -= origin;
+					return HasArea(points);
+				};
+				if (!spread(from) || !spread(to))
+					return false;
+				motion.turn = BestFitTransform(from, to, nullptr, false);
+				motion.pivot = pivots[k];
+				motion.movement = motion.turn.Apply(motion.pivot) - motion.pivot;
+				motion.turn.translation = Vector3();
+			}
+			for (size_t i = 0; i < from.size(); i++) {
+				double error = (from[i] + motion.Delta(from[i]) - to[i]).length();
+				if (!std::isfinite(error))
+					return false;
+				motion.fit.rms += error * error;
+				motion.fit.maximum = std::max(motion.fit.maximum, error);
+			}
+			motion.fit.rms = std::sqrt(motion.fit.rms / from.size());
+			motions.push_back(motion);
+		}
+		return true;
+	}
 
 	auto neighbors = Neighbors(body.size(), surface);
-	std::vector<SimilarityTransform> transforms;
 	for (int a : anchors) {
 		std::set<int> patch{a};
 		std::vector<int> frontier{a};
@@ -936,32 +1071,31 @@ bool TransferRigidSlider(const std::vector<Vector3>& body, const std::vector<Tri
 		}
 		if (count)
 			stats.rms = std::sqrt(stats.rms / count);
-		transforms.push_back(fit);
-		fits.push_back(stats);
+		motions.push_back({body[a], delta[a], fit, stats});
 	}
+	return true;
+}
 
-	std::vector<size_t> owner(target.size(), 0);
-	if (anchors.size() == 2) {
-		int count = 0;
-		auto parts = ConnectedParts(target, triangles, 0.0001f, nullptr, &count);
-		std::vector<Vector3> sums(count);
-		std::vector<int> sizes(count);
-		for (size_t i = 0; i < target.size(); i++) {
-			sums[parts[i]] += target[i];
-			sizes[parts[i]]++;
-		}
-		const auto mid = (body[anchors[0]] + body[anchors[1]]) * 0.5f;
-		const auto axis = body[anchors[1]] - body[anchors[0]];
-		for (size_t i = 0; i < target.size(); i++) {
-			int k = parts[i];
-			owner[i] = (sums[k] - mid * static_cast<float>(sizes[k])).dot(axis) > 0 ? 1 : 0;
-		}
+bool TransferRigidSlider(const std::vector<Vector3>& body, const std::vector<Triangle>& surface,
+						 const std::vector<Vector3>& delta, const std::vector<int>& anchors,
+						 const std::vector<Vector3>& target, const std::vector<Triangle>& triangles,
+						 TransferMode mode, std::vector<Vector3>& desired, std::vector<TransferFit>& fits) {
+	desired.clear();
+	fits.clear();
+	std::vector<RigidMotion> motions;
+	if (!FitTransfer(body, surface, delta, anchors, mode, false, motions))
+		return false;
+	std::vector<Vector3> pivots;
+	for (auto& motion : motions) {
+		pivots.push_back(motion.pivot);
+		fits.push_back(motion.fit);
 	}
+	std::vector<size_t> owner;
+	if (!AssignTransferParts(target, triangles, pivots, owner))
+		return false;
 	for (size_t i = 0; i < target.size(); i++) {
 		size_t k = owner[i];
-		int a = anchors[k];
-		Vector3 offset = target[i] - body[a];
-		Vector3 d = delta[a] + (transforms[k].Apply(offset) - offset);
+		Vector3 d = motions[k].Delta(target[i]);
 		if (!std::isfinite(d.length()))
 			return false;
 		desired.push_back(d);

@@ -529,3 +529,39 @@ TEST_CASE("Two anchors move whole pieces even across the bisector", "[MeshAnalys
 		REQUIRE((out[i] - delta[i / 3]).length() < 1e-6f);
 	REQUIRE_FALSE(TransferRigidSlider(body, {}, delta, {0,1}, target, {{0,1,2},{3,4,5},{1,2,3}}, TransferMode::Move, out, fits));
 }
+
+TEST_CASE("Automatic anchors and manual master transfer work across unrelated topology", "[MeshAnalysis][Transfer]") {
+	using namespace MeshAnalysis;
+	std::vector<Vector3> master{{-3,0,0},{-2,1,0},{-2,0,0},{2,0,0},{3,0,0},{2,1,0}};
+	std::vector<Triangle> tris{{0,1,2},{3,4,5}};
+	std::vector<Vector3> target{{-2,0,0},{2,0,0}};
+	auto anchors = DetectTransferAnchors(master, target, true);
+	REQUIRE(anchors.size() == 2);
+	CHECK(anchors[0] == 2);
+	CHECK(anchors[1] == 3);
+	CHECK(DetectTransferAnchors(master, {target[0]}, true).empty());
+	CHECK(TransferTopology(6, tris) != TransferTopology(7, tris));
+	CHECK(TransferTopology(6, tris) != TransferTopology(6, {{0,2,1},{3,4,5}}));
+	std::vector<Vector3> deltas;
+	for (auto v : master)
+		deltas.emplace_back(v.x < 0 ? -1.f : 1.f, 1.6f, -0.35f);
+	std::vector<RigidMotion> motions;
+	REQUIRE(FitTransfer(master, tris, deltas, anchors, TransferMode::Move, true, motions));
+	CHECK((motions[0].Delta(target[0]) - deltas[0]).length() < 1e-5f);
+	CHECK((motions[1].Delta(target[1]) - deltas[3]).length() < 1e-5f);
+	for (size_t i = 0; i < master.size(); i++)
+		deltas[i] = Vector3(-master[i].y, master[i].x, 2) - master[i];
+	REQUIRE(FitTransfer(master, tris, deltas, {0}, TransferMode::Centroid, true, motions));
+	CHECK((motions[0].Delta({5,1,0}) - Vector3(-6,4,2)).length() < 1e-5f);
+}
+
+TEST_CASE("Anchor presets reject changed topology and invalid vertex lists", "[MeshAnalysis][Transfer]") {
+	using namespace MeshAnalysis;
+	std::vector<Triangle> tris{{0,1,2}};
+	auto prefix = "ST1 " + std::to_string(TransferTopology(3, tris)) + " ";
+	CHECK(ReadAnchorPreset(prefix + "0", 3, tris) == std::vector<int>{0});
+	CHECK(ReadAnchorPreset(prefix + "2 0\n", 3, tris) == std::vector<int>({2,0}));
+	CHECK(ReadAnchorPreset(prefix + "0", 3, {{0,2,1}}).empty());
+	for (auto bad : {"", "0 0", "3", "-1", "0 1 2", "0 extra", "0 1 extra"})
+		CHECK(ReadAnchorPreset(prefix + bad, 3, tris).empty());
+}

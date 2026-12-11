@@ -241,13 +241,13 @@
 							</object>
 							<object class="tool" name="editShowOriginAxes">
 								<label>Show Origin Axes</label>
-								<tooltip>Display the local surface axes at each pivot anchor.</tooltip>
+								<tooltip>Show the local X, Y and Z axes at each pivot anchor.</tooltip>
 								<bitmap default_size="24,24">$(AppDir)\res\images\ShowOriginAxes.svg</bitmap>
 								<toggle>1</toggle>
 							</object>
 							<object class="tool" name="editNormalOrientation">
 								<label>Normal Orientation</label>
-								<tooltip>Align transform axes to the surface normals at the pivot anchors.</tooltip>
+								<tooltip>Orient the transform gizmo using the surface normal at each pivot anchor.</tooltip>
 								<bitmap default_size="24,24">$(AppDir)\res\images\NormalOrientation.svg</bitmap>
 								<toggle>1</toggle>
 							</object>
@@ -2461,12 +2461,12 @@
 			</object>
 			<object class="wxMenuItem" name="editShowOriginAxes">
 				<label>Show Origin Axes</label>
-				<help>Display the local surface axes at each pivot anchor.</help>
+				<help>Show the local X, Y and Z axes at each pivot anchor.</help>
 				<checkable>1</checkable>
 			</object>
 			<object class="wxMenuItem" name="editNormalOrientation">
 				<label>Normal Orientation</label>
-				<help>Align transform axes to the surface normals at the pivot anchors.</help>
+				<help>Orient the transform gizmo using the surface normal at each pivot anchor.</help>
 				<checkable>1</checkable>
 			</object>
 			<object class="wxMenuItem" name="editPivotAnchors">
@@ -2840,7 +2840,7 @@
 			</object>
 			<object class="wxMenuItem" name="sliderTransfer">
 				<label>Slider Transfer...</label>
-				<help>Analyze and apply a rigid morph from one or two reference pivot anchors.</help>
+				<help>Transfer movement from a reference or master shape to selected shapes.</help>
 			</object>
 			<object class="wxMenuItem" name="sliderRigidify">
 				<label>Rigidify Parts...</label>
