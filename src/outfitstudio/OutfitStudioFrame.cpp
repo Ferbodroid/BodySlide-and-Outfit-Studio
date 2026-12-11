@@ -505,6 +505,16 @@ OutfitStudioFrame::OutfitStudioFrame(const wxPoint& pos, const wxSize& size) {
 		menuBar->Check(XRCID("editIndividualOrigins"), event.IsChecked());
 		toolBarV->ToggleTool(XRCID("editIndividualOrigins"), event.IsChecked());
 	}, XRCID("editIndividualOrigins"));
+	Bind(wxEVT_MENU, [this](wxCommandEvent& event) {
+		glView->SetNormalOrientation(event.IsChecked());
+		menuBar->Check(XRCID("editNormalOrientation"), event.IsChecked());
+		toolBarV->ToggleTool(XRCID("editNormalOrientation"), event.IsChecked());
+	}, XRCID("editNormalOrientation"));
+	Bind(wxEVT_MENU, [this](wxCommandEvent& event) {
+		glView->SetShowOriginAxes(event.IsChecked());
+		menuBar->Check(XRCID("editShowOriginAxes"), event.IsChecked());
+		toolBarV->ToggleTool(XRCID("editShowOriginAxes"), event.IsChecked());
+	}, XRCID("editShowOriginAxes"));
 	if (meshTabButton) {
 		meshTabButton->SetCheck();
 		currentTabButton = meshTabButton;

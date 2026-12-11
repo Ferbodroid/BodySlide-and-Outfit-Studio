@@ -22,6 +22,52 @@ See the included LICENSE file
 
 using namespace nifly;
 
+namespace {
+GizmoFrame FrameFromNormal(Vector3 normal) {
+	GizmoFrame frame;
+	if (normal.length() <= EPSILON)
+		return frame;
+	frame.z = normal / normal.length();
+	Vector3 tangent = frame.x - frame.z * frame.z.x;
+	if (tangent.length() < 0.001f)
+		tangent = frame.y - frame.z * frame.z.y;
+	frame.x = tangent / tangent.length();
+	frame.y = frame.z.cross(frame.x);
+	return frame;
+}
+}
+
+void wxGLPanel::UpdateOriginFrames() {
+	if (isTransforming)
+		return;
+	gizmoFrame = {};
+	anchorFrames.clear();
+	const auto& anchors = pivotAnchorCaptureActive ? pendingPivotAnchors : attachedPivotAnchors;
+	if ((!normalOrientation && !showOriginAxes) || nodesMode || bonesMode || anchors.empty())
+		return;
+	Vector3 sum;
+	for (const auto& anchor : anchors) {
+		Vector3 normal;
+		Mesh* mesh = gls.GetMesh(anchor.shapeName);
+		if (mesh && anchor.vertexIndex >= 0 && anchor.vertexIndex < mesh->nVerts) {
+			for (int i = 0; i < mesh->nTris; ++i) {
+				const auto& tri = mesh->tris[i];
+				if (tri.p1 == anchor.vertexIndex || tri.p2 == anchor.vertexIndex || tri.p3 == anchor.vertexIndex)
+					normal += tri.trinormal(mesh->verts.get());
+			}
+			normal = mesh->TransformDirMeshToModel(normal);
+		}
+		anchorFrames.push_back(FrameFromNormal(normal));
+		if (normal.length() > EPSILON)
+			sum += anchorFrames.back().z;
+	}
+	if (normalOrientation) {
+		size_t active = selectedPivotAnchorIndex >= 0 ? selectedPivotAnchorIndex : 0;
+		gizmoFrame = individualOrigins || sum.length() <= EPSILON
+			? anchorFrames.at(active < anchors.size() ? active : 0) : FrameFromNormal(sum);
+	}
+}
+
 bool wxGLPanel::StartTransform(const wxPoint& screenPos) {
 	TweakPickInfo tpi;
 	Mesh* hitMesh;
@@ -36,7 +82,27 @@ bool wxGLPanel::StartTransform(const wxPoint& screenPos) {
 	xformCenterInitial = xformCenter;
 
 	std::string mname = hitMesh->shapeName;
-	if (mname.find("Move") != std::string::npos) {
+	const bool aligned = normalOrientation && !nodesMode && !bonesMode && !attachedPivotAnchors.empty();
+	translateBrush.SetFrame(gizmoFrame, aligned);
+	if (aligned) {
+		const bool uniform = mname == "ScaleUniformMesh";
+		const int type = uniform ? 3 : mname.find("Rotate") != std::string::npos ? 1 :
+			mname.find("Scale") != std::string::npos ? 2 : mname.find("Move") != std::string::npos ? 0 : -1;
+		if (type < 0 || (!uniform && mname[0] != 'X' && mname[0] != 'Y' && mname[0] != 'Z'))
+			return false;
+		translateBrush.SetXFormType(type);
+		tpi.view = Vector3(mname[0] == 'X', mname[0] == 'Y', mname[0] == 'Z');
+		Vector3 ray, nearPoint;
+		gls.GetPickRay(screenPos.x, screenPos.y, nullptr, ray, nearPoint);
+		const Vector3 axis = gizmoFrame.ToModel(tpi.view);
+		tpi.normal = uniform ? ray : type == 1 ? axis : ray - axis * ray.dot(axis);
+		if (tpi.normal.length() <= EPSILON)
+			return false;
+		tpi.normal /= tpi.normal.length();
+		if (!gls.CollidePlane(screenPos.x, screenPos.y, tpi.origin, tpi.normal, tpi.center.dot(tpi.normal)))
+			return false;
+	}
+	else if (mname.find("Move") != std::string::npos) {
 		translateBrush.SetXFormType(0);
 		switch (mname[0]) {
 			case 'X':
@@ -107,13 +173,14 @@ bool wxGLPanel::StartTransform(const wxPoint& screenPos) {
 	if (!nodesMode && !bonesMode) {
 		std::vector<TweakBrushInfluenceOrigin> influenceOrigins;
 		influenceOrigins.reserve(attachedPivotAnchors.size());
-		for (const auto& anchor : attachedPivotAnchors) {
+		for (size_t i = 0; i < attachedPivotAnchors.size(); ++i) {
+			const auto& anchor = attachedPivotAnchors[i];
 			Mesh* anchorMesh = gls.GetMesh(anchor.shapeName);
 			if (!anchorMesh || anchor.vertexIndex < 0 || anchor.vertexIndex >= anchorMesh->nVerts)
 				continue;
 			influenceOrigins.push_back({
 				anchorMesh->TransformPosMeshToModel(anchorMesh->verts[anchor.vertexIndex]),
-				anchor.radius
+				anchor.radius, aligned ? anchorFrames.at(i) : GizmoFrame{}
 			});
 		}
 		translateBrush.SetMirrorPlaneX(attachedPivotAnchors.empty() ? 0.0f : xformCenter.x);
@@ -543,27 +610,28 @@ void wxGLPanel::ShowRotationCenter(bool show) {
 }
 
 void wxGLPanel::ShowTransformTool(bool show) {
+	UpdateOriginFrames();
 	UpdateTransformCenter();
 
 	if (show) {
-		XMoveMesh = gls.AddVis3dArrow(xformCenter, Vector3(1.0f, 0.0f, 0.0f), 0.04f, 0.15f, 1.75f, Vector3(1.0f, 0.0f, 0.0f), "XMoveMesh");
+		XMoveMesh = gls.AddVis3dArrow(xformCenter, gizmoFrame.x, 0.04f, 0.15f, 1.75f, Vector3(1.0f, 0.0f, 0.0f), "XMoveMesh");
 		XMoveMesh->prop.alpha = 0.6f;
-		YMoveMesh = gls.AddVis3dArrow(xformCenter, Vector3(0.0f, 1.0f, 0.0f), 0.04f, 0.15f, 1.75f, Vector3(0.0f, 1.0f, 0.0f), "YMoveMesh");
+		YMoveMesh = gls.AddVis3dArrow(xformCenter, gizmoFrame.y, 0.04f, 0.15f, 1.75f, Vector3(0.0f, 1.0f, 0.0f), "YMoveMesh");
 		YMoveMesh->prop.alpha = 0.6f;
-		ZMoveMesh = gls.AddVis3dArrow(xformCenter, Vector3(0.0f, 0.0f, 1.0f), 0.04f, 0.15f, 1.75f, Vector3(0.0f, 0.0f, 1.0f), "ZMoveMesh");
+		ZMoveMesh = gls.AddVis3dArrow(xformCenter, gizmoFrame.z, 0.04f, 0.15f, 1.75f, Vector3(0.0f, 0.0f, 1.0f), "ZMoveMesh");
 		ZMoveMesh->prop.alpha = 0.6f;
 
-		XRotateMesh = gls.AddVis3dRing(xformCenter, Vector3(1.0f, 0.0f, 0.0f), 1.25f, 0.04f, Vector3(1.0f, 0.0f, 0.0f), "XRotateMesh");
+		XRotateMesh = gls.AddVis3dRing(xformCenter, gizmoFrame.x, 1.25f, 0.04f, Vector3(1.0f, 0.0f, 0.0f), "XRotateMesh");
 		XRotateMesh->prop.alpha = 0.6f;
-		YRotateMesh = gls.AddVis3dRing(xformCenter, Vector3(0.0f, 1.0f, 0.0f), 1.25f, 0.04f, Vector3(0.0f, 1.0f, 0.0f), "YRotateMesh");
+		YRotateMesh = gls.AddVis3dRing(xformCenter, gizmoFrame.y, 1.25f, 0.04f, Vector3(0.0f, 1.0f, 0.0f), "YRotateMesh");
 		YRotateMesh->prop.alpha = 0.6f;
-		ZRotateMesh = gls.AddVis3dRing(xformCenter, Vector3(0.0f, 0.0f, 1.0f), 1.25f, 0.04f, Vector3(0.0f, 0.0f, 1.0f), "ZRotateMesh");
+		ZRotateMesh = gls.AddVis3dRing(xformCenter, gizmoFrame.z, 1.25f, 0.04f, Vector3(0.0f, 0.0f, 1.0f), "ZRotateMesh");
 		ZRotateMesh->prop.alpha = 0.6f;
 
-		XScaleMesh = gls.AddVis3dCube(xformCenter + Vector3(0.75f, 0.0f, 0.0f), Vector3(1.0f, 0.0f, 0.0f), 0.12f, Vector3(1.0f, 0.0f, 0.0f), "XScaleMesh");
-		YScaleMesh = gls.AddVis3dCube(xformCenter + Vector3(0.0f, 0.75f, 0.0f), Vector3(0.0f, 1.0f, 0.0f), 0.12f, Vector3(0.0f, 1.0f, 0.0f), "YScaleMesh");
-		ZScaleMesh = gls.AddVis3dCube(xformCenter + Vector3(0.0f, 0.0f, 0.75f), Vector3(0.0f, 0.0f, 1.0f), 0.12f, Vector3(0.0f, 0.0f, 1.0f), "ZScaleMesh");
-		ScaleUniformMesh = gls.AddVis3dCube(xformCenter, Vector3(1.0f, 0.0f, 0.0f), 0.15f, Vector3(0.0f, 0.0f, 0.0f), "ScaleUniformMesh");
+		XScaleMesh = gls.AddVis3dCube(xformCenter + gizmoFrame.x * 0.75f, gizmoFrame.x, 0.12f, Vector3(1.0f, 0.0f, 0.0f), "XScaleMesh");
+		YScaleMesh = gls.AddVis3dCube(xformCenter + gizmoFrame.y * 0.75f, gizmoFrame.y, 0.12f, Vector3(0.0f, 1.0f, 0.0f), "YScaleMesh");
+		ZScaleMesh = gls.AddVis3dCube(xformCenter + gizmoFrame.z * 0.75f, gizmoFrame.z, 0.12f, Vector3(0.0f, 0.0f, 1.0f), "ZScaleMesh");
+		ScaleUniformMesh = gls.AddVis3dCube(xformCenter, gizmoFrame.x, 0.15f, Vector3(0.0f, 0.0f, 0.0f), "ScaleUniformMesh");
 
 		lastCenterDistance = 0.0f;
 
@@ -672,6 +740,8 @@ bool wxGLPanel::ResolveAttachedPivotCenter(Vector3& center) {
 
 void wxGLPanel::ClearAttachedPivotMarkers() {
 	for (size_t i = 0; i < attachedPivotMarkerCount; ++i) {
+		for (int axis = 0; axis < 3; ++axis)
+			gls.DeleteOverlay("OriginAxis" + std::to_string(axis) + "_" + std::to_string(i));
 		gls.DeleteOverlay("AttachedPivotAnchor_" + std::to_string(i));
 		gls.DeleteOverlay("AttachedPivotAnchorRadius_" + std::to_string(i));
 	}
@@ -680,6 +750,7 @@ void wxGLPanel::ClearAttachedPivotMarkers() {
 }
 
 void wxGLPanel::UpdateAttachedPivotMarkers(const Vector3& center) {
+	UpdateOriginFrames();
 	const auto& anchors = pivotAnchorCaptureActive ? pendingPivotAnchors : attachedPivotAnchors;
 	const float markerAlpha = 1.0f - pivotMarkerTransparency;
 	for (size_t i = 0; i < anchors.size(); ++i) {
@@ -703,6 +774,18 @@ void wxGLPanel::UpdateAttachedPivotMarkers(const Vector3& center) {
 		if (marker)
 			marker->prop.alpha = markerAlpha;
 
+		if (showOriginAxes && i < anchorFrames.size()) {
+			const auto& frame = anchorFrames[i];
+			const Vector3 colors[] = {{1,0,0}, {0,1,0}, {0,0,1}};
+			for (int axis = 0; axis < 3; ++axis) {
+				auto* line = gls.AddVisSeg(pos, pos + frame.ToModel(colors[axis]) * 0.2f,
+					"OriginAxis" + std::to_string(axis) + "_" + std::to_string(i));
+				if (line) {
+					line->color = colors[axis];
+					line->prop.alpha = markerAlpha;
+				}
+			}
+		}
 		const std::string radiusName = "AttachedPivotAnchorRadius_" + std::to_string(i);
 		if (individualOrigins && anchors[i].radius > EPSILON) {
 			const float ringThickness = std::max(0.004f, anchors[i].radius * 0.015f);

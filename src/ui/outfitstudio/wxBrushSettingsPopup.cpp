@@ -56,9 +56,9 @@ void wxBrushSettingsPopupBase::Setup(wxWindow* popupWin) {
 			layout->Add(new wxStaticText(panel, wxID_ANY, label), 0, wxLEFT | wxTOP, 6);
 			layout->Add(control, 0, wxALL | wxEXPAND, 6);
 		};
-		add(_("Cyan origin"), origins);
-		add(_("Influence radius (0 affects no vertices)"), radius);
-		add(_("Cyan and orange marker transparency"), transparency);
+		add(_("Pivot Anchor"), origins);
+		add(_("Influence Radius"), radius);
+		add(_("Marker Transparency"), transparency);
 		origins->Bind(wxEVT_CHOICE, [view, radius](wxCommandEvent& event) {
 			view->SelectOrigin(event.GetSelection());
 			radius->SetValue(view->GetOriginRadius(event.GetSelection()));

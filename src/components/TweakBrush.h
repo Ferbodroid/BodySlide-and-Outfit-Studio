@@ -78,10 +78,17 @@ public:
 	nifly::Vector3 center; // Center point for a transform.
 };
 
+struct GizmoFrame {
+	nifly::Vector3 x{1,0,0}, y{0,1,0}, z{0,0,1};
+	nifly::Vector3 ToLocal(const nifly::Vector3& v) const { return {v.dot(x), v.dot(y), v.dot(z)}; }
+	nifly::Vector3 ToModel(const nifly::Vector3& v) const { return x*v.x + y*v.y + z*v.z; }
+};
+
 // A model-space region in which a transform gizmo affects selected mesh vertices.
 struct TweakBrushInfluenceOrigin {
 	nifly::Vector3 position;
 	float radius = 0.0f;
+	GizmoFrame frame;
 };
 
 class TweakBrushMeshCache {
@@ -376,6 +383,8 @@ class TB_XForm : public TweakBrush {
 	int xformType = 0; // 0 = Move, 1 = Rotate, 2 = Scale, 3 = Uniform Scale
 	std::vector<TweakBrushInfluenceOrigin> influenceOrigins;
 	bool useInfluenceOrigins = false;
+	GizmoFrame activeFrame;
+	bool aligned = false;
 	float mirrorPlaneX = 0.0f;
 
 public:
@@ -389,6 +398,7 @@ public:
 	void GetWorkingPlane(nifly::Vector3& outPlaneNormal, float& outPlaneDist);
 	int CachedPointIndex(Mesh*, int query) { return query; }
 	void SetXFormType(int type) { xformType = type; }
+	void SetFrame(const GizmoFrame& frame, bool enabled) { activeFrame = frame; aligned = enabled; }
 	void SetMirrorPlaneX(float x) { mirrorPlaneX = x; }
 	void SetInfluenceOrigins(const std::vector<TweakBrushInfluenceOrigin>& origins) {
 		influenceOrigins = origins;

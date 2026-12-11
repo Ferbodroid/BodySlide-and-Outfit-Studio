@@ -1195,30 +1195,34 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 	auto& startState = uss.pointStartState;
 	auto& endState = uss.pointEndState;
 
+	if (aligned)
+		dv = activeFrame.ToLocal(dv);
+	const bool modelSpace = aligned || useInfluenceOrigins;
+
 	// Project dv onto movement axis (which is stored in pick.view)
 	dv.x *= pick.view.x;
 	dv.y *= pick.view.y;
 	dv.z *= pick.view.z;
 
 	// Individual-origin deltas are evaluated in model space around each anchor.
-	const Vector3 center = useInfluenceOrigins ? Vector3() : m->TransformPosModelToMesh(pick.center);
+	const Vector3 center = modelSpace ? Vector3() : m->TransformPosModelToMesh(pick.center);
 
 	Matrix4 xform;
 	if (xformType == 0) {
-		xform.Translate((useInfluenceOrigins ? dv : m->TransformDiffModelToMesh(dv)) * strength);
+		xform.Translate((modelSpace ? dv : m->TransformDiffModelToMesh(dv)) * strength);
 	}
 	else if (xformType == 1) {
 		xform.PushTranslate(center);
 
-		Vector3 a = pick.origin - (useInfluenceOrigins ? pick.center : center);
-		Vector3 b = pickInfo.origin - (useInfluenceOrigins ? pick.center : center);
+		Vector3 a = pick.origin - (modelSpace ? pick.center : center);
+		Vector3 b = pickInfo.origin - (modelSpace ? pick.center : center);
 		Vector3 dir = a.cross(b);
 		float sign = dir.dot(pick.normal);
 		float angle = a.angle(b);
 		if (sign < 0)
 			angle = -angle;
 
-		xform.PushRotate(angle, pick.normal);
+		xform.PushRotate(angle, aligned ? activeFrame.ToLocal(pick.normal) : pick.normal);
 		xform.PushTranslate(center * -1.0f);
 	}
 	else if (xformType == 2) {
@@ -1238,8 +1242,8 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 	else if (xformType == 3) {
 		xform.PushTranslate(center);
 
-		Vector3 a = useInfluenceOrigins ? pick.origin - pick.center : m->TransformPosModelToMesh(pick.origin) - center;
-		Vector3 b = useInfluenceOrigins ? pickInfo.origin - pick.center : m->TransformPosModelToMesh(pickInfo.origin) - center;
+		Vector3 a = modelSpace ? pick.origin - pick.center : m->TransformPosModelToMesh(pick.origin) - center;
+		Vector3 b = modelSpace ? pickInfo.origin - pick.center : m->TransformPosModelToMesh(pickInfo.origin) - center;
 		Vector3 dist = a + b;
 
 		float scale = (dist.x + dist.y) / 2.0f;
@@ -1268,6 +1272,7 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 			Vector3 center;
 			float radius;
 			bool mirrored;
+			GizmoFrame frame;
 		};
 		std::vector<Region> regions;
 		for (const auto& origin : influenceOrigins) {
@@ -1275,9 +1280,13 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 				continue;
 			const bool left = origin.position.x < mirrorPlaneX - EPSILON;
 			const bool right = origin.position.x > mirrorPlaneX + EPSILON;
-			regions.push_back({origin.position, origin.radius, bMirror && hasLeft && right});
-			if (bMirror && ((left && !hasRight) || (right && !hasLeft)))
-				regions.push_back({reflectX(origin.position), origin.radius, true});
+			regions.push_back({origin.position, origin.radius, bMirror && hasLeft && right, origin.frame});
+			if (bMirror && ((left && !hasRight) || (right && !hasLeft))) {
+				GizmoFrame reflected = origin.frame;
+				reflected.x.y *= -1; reflected.x.z *= -1;
+				reflected.y.x *= -1; reflected.z.x *= -1;
+				regions.push_back({reflectX(origin.position), origin.radius, true, reflected});
+			}
 		}
 		for (int p = 0; p < meshCache->nCachedPoints; ++p) {
 			const Vector3 start = startState[p];
@@ -1294,16 +1303,40 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 			Vector3 end = start;
 			if (nearest) {
 				Vector3 offset = model - nearest->center;
+				if (aligned)
+					offset = nearest->frame.ToLocal(offset);
 				if (nearest->mirrored)
 					offset.x = -offset.x;
 				Vector3 transformed = xform * offset;
 				if (nearest->mirrored)
 					transformed.x = -transformed.x;
+				if (aligned)
+					transformed = nearest->frame.ToModel(transformed);
 				const Vector3 target = nearest->center + transformed;
 				const float weight = m->mask ? 1.0f - m->mask[p] : 1.0f;
 				end += m->TransformDiffModelToMesh(target - model) * weight;
 			}
 			endState[p] = m->verts[p] = end;
+		}
+	}
+	else if (aligned) {
+		auto apply = [&](const Vector3& point) {
+			return pick.center + activeFrame.ToModel(xform * activeFrame.ToLocal(point - pick.center));
+		};
+		for (int p = 0; p < meshCache->nCachedPoints; ++p) {
+			const Vector3 start = startState[p];
+			const Vector3 model = m->TransformPosMeshToModel(start);
+			Vector3 target = apply(model);
+			if (bMirror) {
+				const float side = model.x - mirrorPlaneX;
+				const Vector3 reflected = reflectX(apply(reflectX(model)));
+				if (fabs(side) <= EPSILON)
+					target = (target + reflected) * 0.5f;
+				else if ((side < 0) != (pick.origin.x < mirrorPlaneX))
+					target = reflected;
+			}
+			const float weight = m->mask ? 1.0f - m->mask[p] : 1.0f;
+			endState[p] = m->verts[p] = start + m->TransformDiffModelToMesh(target - model) * weight;
 		}
 	}
 	else if (!bMirror) {

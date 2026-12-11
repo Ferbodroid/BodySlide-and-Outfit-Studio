@@ -2169,6 +2169,17 @@ TEST_CASE("Gizmo transforms use individual origins and the selected mirror plane
 		brush.brushAction(&mesh, drag, nullptr, 0, undo.usss[0]);
 	};
 
+	SECTION("A normal-axis drag moves each region along its own normal") {
+		GizmoFrame tilted{{0, 1, 0}, {0, 0, 1}, {1, 0, 0}};
+		brush.SetFrame(tilted, true);
+		brush.SetInfluenceOrigins({{initial[0], 1.5f, tilted}, {initial[2], 1.5f, {}}});
+		pick.view = {0, 0, 1};
+		drag.origin = pick.origin + tilted.z;
+		apply(0);
+		CHECK(mesh.verts[0].DistanceTo(initial[0] + tilted.z) < 0.0001f);
+		CHECK(mesh.verts[2].DistanceTo(initial[2] + Vector3(0, 0, 1)) < 0.0001f);
+		CHECK(mesh.verts[4] == initial[4]);
+	}
 	SECTION("Rotate the two neighborhoods independently") {
 		apply(1);
 		for (int i : {0, 2, 4})

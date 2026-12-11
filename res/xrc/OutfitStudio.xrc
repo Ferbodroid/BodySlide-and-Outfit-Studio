@@ -57,7 +57,7 @@
 					</object>
 					<object class="tool" name="btnOriginRadius">
 						<label>Origin Radius</label>
-						<tooltip>Click a committed cyan origin to set its radius, or drag its radius ring.</tooltip>
+						<tooltip>Select a pivot anchor to edit its influence radius. Drag the ring to resize it.</tooltip>
 						<bitmap default_size="24,24">$(AppDir)\res\images\PivotAnchorsCommitted.svg</bitmap>
 						<bitmap2 default_size="24,24">$(AppDir)\res\images\PivotAnchors_d.svg</bitmap2>
 						<radio>1</radio>
@@ -235,13 +235,25 @@
 							</object>
 							<object class="tool" name="editIndividualOrigins">
 								<label>Individual Origins</label>
-								<tooltip>Toggle between individual cyan origins and the shared orange pivot.</tooltip>
+								<tooltip>Transform each influence region around its pivot anchor.</tooltip>
 								<bitmap default_size="24,24">$(AppDir)\res\images\IndividualOrigins.svg</bitmap>
+								<toggle>1</toggle>
+							</object>
+							<object class="tool" name="editShowOriginAxes">
+								<label>Show Origin Axes</label>
+								<tooltip>Display the local surface axes at each pivot anchor.</tooltip>
+								<bitmap default_size="24,24">$(AppDir)\res\images\ShowOriginAxes.svg</bitmap>
+								<toggle>1</toggle>
+							</object>
+							<object class="tool" name="editNormalOrientation">
+								<label>Normal Orientation</label>
+								<tooltip>Align transform axes to the surface normals at the pivot anchors.</tooltip>
+								<bitmap default_size="24,24">$(AppDir)\res\images\NormalOrientation.svg</bitmap>
 								<toggle>1</toggle>
 							</object>
 							<object class="tool" name="btnEditPivotAnchors">
 								<label>Edit Pivot Anchors</label>
-								<tooltip>Select vertices to create or update individual-origin influence regions. Enter commits; Escape cancels.</tooltip>
+								<tooltip>Select vertices to add or remove pivot anchors. Press Enter to apply or Escape to cancel.</tooltip>
 								<bitmap default_size="24,24">$(AppDir)\res\images\PivotAnchors.svg</bitmap>
 								<bitmap2 default_size="24,24">$(AppDir)\res\images\PivotAnchors_d.svg</bitmap2>
 								<toggle>1</toggle>
@@ -2443,13 +2455,23 @@
 			</object>
 			<object class="separator" />
 			<object class="wxMenuItem" name="editIndividualOrigins">
-				<label>Use Individual Origins</label>
-				<help>Rotate and scale each radius around its own anchor. Uncheck to use a shared pivot.</help>
+				<label>Individual Origins</label>
+				<help>Transform each influence region around its pivot anchor.</help>
+				<checkable>1</checkable>
+			</object>
+			<object class="wxMenuItem" name="editShowOriginAxes">
+				<label>Show Origin Axes</label>
+				<help>Display the local surface axes at each pivot anchor.</help>
+				<checkable>1</checkable>
+			</object>
+			<object class="wxMenuItem" name="editNormalOrientation">
+				<label>Normal Orientation</label>
+				<help>Align transform axes to the surface normals at the pivot anchors.</help>
 				<checkable>1</checkable>
 			</object>
 			<object class="wxMenuItem" name="editPivotAnchors">
 				<label>Edit Pivot Anchors</label>
-				<help>Pick one or more vertices from the selected shapes to define individual-origin influence regions. Enter commits; Escape cancels.</help>
+				<help>Select vertices to add or remove pivot anchors. Press Enter to apply or Escape to cancel.</help>
 				<checkable>1</checkable>
 			</object>
 			<object class="wxMenuItem" name="editClearPivotAnchors">
@@ -2856,7 +2878,7 @@
 				</object>
 				<object class="wxMenuItem" name="btnOriginRadius">
 					<label>Origin Radius</label>
-					<help>Click a committed cyan origin to set its radius, or drag its radius ring.</help>
+					<help>Select a pivot anchor to edit its influence radius. Drag the ring to resize it.</help>
 					<radio>1</radio>
 				</object>
 				<object class="wxMenuItem" name="btnMaskBrush">
