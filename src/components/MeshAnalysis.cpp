@@ -860,3 +860,113 @@ std::vector<float> WeightJump(const DenseWeights& weights, const std::vector<std
 }
 
 } // namespace MeshAnalysis
+
+namespace MeshAnalysis {
+namespace {
+// A planar fan is sufficient. Reject collapsed and nearly collinear fans.
+bool HasArea(const std::vector<Vector3>& offsets) {
+	Vector3 longest;
+	for (const auto& p : offsets)
+		if (p.dot(p) > longest.dot(longest))
+			longest = p;
+	const float limit = longest.dot(longest) * 0.001f;
+	for (const auto& p : offsets)
+		if (longest.cross(p).length() > limit)
+			return true;
+	return false;
+}
+}
+
+bool TransferRigidSlider(const std::vector<Vector3>& body, const std::vector<Triangle>& surface,
+						 const std::vector<Vector3>& delta, const std::vector<int>& anchors,
+						 const std::vector<Vector3>& target, const std::vector<Triangle>& triangles,
+						 TransferMode mode, std::vector<Vector3>& desired, std::vector<TransferFit>& fits) {
+	desired.clear();
+	fits.clear();
+	if (anchors.empty() || anchors.size() > 2 || target.empty() || delta.size() != body.size())
+		return false;
+	for (int a : anchors)
+		if (a < 0 || static_cast<size_t>(a) >= body.size())
+			return false;
+
+	auto neighbors = Neighbors(body.size(), surface);
+	std::vector<SimilarityTransform> transforms;
+	for (int a : anchors) {
+		std::set<int> patch{a};
+		std::vector<int> frontier{a};
+		std::vector<Vector3> from, to;
+		for (int ring = 1; ; ring++) {
+			std::vector<int> next;
+			for (int v : frontier)
+				for (int n : neighbors[v])
+					if (patch.insert(n).second) {
+						next.push_back(n);
+						from.push_back(body[n] - body[a]);
+						to.push_back((body[n] - body[a]) + (delta[n] - delta[a]));
+					}
+			if (mode == TransferMode::Move || (HasArea(from) && HasArea(to)))
+				break;
+			if (next.empty() || ring >= 3)
+				return false;
+			frontier.swap(next);
+		}
+
+		SimilarityTransform fit;
+		const size_t count = from.size();
+		if (mode != TransferMode::Move) {
+			from.emplace_back();
+			to.emplace_back();
+			// Opposite pairs force both centroids to zero without changing the anchored objective.
+			if (mode == TransferMode::Anchored)
+				for (size_t i = 0; i < count; i++) {
+					from.push_back(from[i] * -1.0f);
+					to.push_back(to[i] * -1.0f);
+				}
+			fit = BestFitTransform(from, to, nullptr, false);
+			fit.translation = Vector3();
+		}
+		TransferFit stats;
+		stats.samples = count;
+		for (size_t i = 0; i < count; i++) {
+			double error = (fit.Apply(from[i]) - to[i]).length();
+			if (!std::isfinite(error))
+				return false;
+			stats.rms += error * error;
+			stats.maximum = std::max(stats.maximum, error);
+		}
+		if (count)
+			stats.rms = std::sqrt(stats.rms / count);
+		transforms.push_back(fit);
+		fits.push_back(stats);
+	}
+
+	std::vector<size_t> owner(target.size(), 0);
+	if (anchors.size() == 2) {
+		int count = 0;
+		auto parts = ConnectedParts(target, triangles, 0.0001f, nullptr, &count);
+		std::vector<Vector3> sums(count);
+		std::vector<int> sizes(count);
+		for (size_t i = 0; i < target.size(); i++) {
+			sums[parts[i]] += target[i];
+			sizes[parts[i]]++;
+		}
+		const auto mid = (body[anchors[0]] + body[anchors[1]]) * 0.5f;
+		const auto axis = body[anchors[1]] - body[anchors[0]];
+		for (size_t i = 0; i < target.size(); i++) {
+			int k = parts[i];
+			owner[i] = (sums[k] - mid * static_cast<float>(sizes[k])).dot(axis) > 0 ? 1 : 0;
+		}
+	}
+	for (size_t i = 0; i < target.size(); i++) {
+		size_t k = owner[i];
+		int a = anchors[k];
+		Vector3 offset = target[i] - body[a];
+		Vector3 d = delta[a] + (transforms[k].Apply(offset) - offset);
+		if (!std::isfinite(d.length()))
+			return false;
+		desired.push_back(d);
+		fits[k].assigned++;
+	}
+	return fits.size() == 1 || (fits[0].assigned && fits[1].assigned);
+}
+}

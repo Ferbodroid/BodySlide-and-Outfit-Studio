@@ -496,3 +496,36 @@ TEST_CASE("Weights are limited and normalized", "[MeshAnalysis]") {
 	std::vector<float> fine = {0.5f, 0.5f};
 	CHECK_FALSE(MeshAnalysis::LimitWeights(fine, 4, 0.01f));
 }
+
+TEST_CASE("Slider transfer pins the chosen vertex and preserves rigid offsets", "[MeshAnalysis][Transfer]") {
+	using namespace MeshAnalysis;
+	std::vector<Vector3> body{{3,4,0}, {4,4,0}, {3,5,0}};
+	std::vector<Triangle> surface{{0,1,2}};
+	std::vector<Vector3> delta{{1,2,3}, {0,3,3}, {0,1,3}};
+	std::vector<Vector3> target{{3,4,0}, {5,4,0}};
+	std::vector<Vector3> out;
+	std::vector<TransferFit> fits;
+	REQUIRE(TransferRigidSlider(body, surface, delta, {0}, target, {}, TransferMode::Anchored, out, fits));
+	REQUIRE((out[0] - delta[0]).length() < 1e-5f);
+	REQUIRE((out[1] - Vector3(-1,4,3)).length() < 1e-5f);
+	REQUIRE(fits[0].rms < 1e-5);
+	delta = {{}, {1,0,0}, {}};
+	REQUIRE(TransferRigidSlider(body, surface, delta, {0}, target, {}, TransferMode::Anchored, out, fits));
+	REQUIRE(out[1].length() < 1e-5f);
+	REQUIRE(TransferRigidSlider(body, surface, delta, {0}, target, {}, TransferMode::Centroid, out, fits));
+	REQUIRE(out[1].length() > 0.1f);
+	REQUIRE_FALSE(TransferRigidSlider(body, {}, delta, {0}, target, {}, TransferMode::Anchored, out, fits));
+	REQUIRE_FALSE(TransferRigidSlider(body, surface, delta, {-1}, target, {}, TransferMode::Move, out, fits));
+}
+
+TEST_CASE("Two anchors move whole pieces even across the bisector", "[MeshAnalysis][Transfer]") {
+	using namespace MeshAnalysis;
+	std::vector<Vector3> body{{-2,0,0}, {2,0,0}}, delta{{-1,1,0}, {1,1,0}};
+	std::vector<Vector3> target{{-3,0,0}, {-2,1,0}, {0.2f,0,0}, {2,0,0}, {3,0,0}, {3,1,0}};
+	std::vector<Vector3> out;
+	std::vector<TransferFit> fits;
+	REQUIRE(TransferRigidSlider(body, {}, delta, {0,1}, target, {{0,1,2},{3,4,5}}, TransferMode::Move, out, fits));
+	for (size_t i = 0; i < target.size(); i++)
+		REQUIRE((out[i] - delta[i / 3]).length() < 1e-6f);
+	REQUIRE_FALSE(TransferRigidSlider(body, {}, delta, {0,1}, target, {{0,1,2},{3,4,5},{1,2,3}}, TransferMode::Move, out, fits));
+}

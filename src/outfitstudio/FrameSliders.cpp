@@ -19,6 +19,8 @@ See the included LICENSE file
 #include "ui/outfitstudio/PartitionTypeChoices.h"
 #include "ui/outfitstudio/SliderDataDialog.h"
 
+#include "components/MeshAnalysis.h"
+#include <wx/choice.h>
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
@@ -938,6 +940,121 @@ void OutfitStudioFrame::OnSliderNegate(wxCommandEvent& WXUNUSED(event)) {
 		project->NegateSlider(editor.activeSlider, i->GetShape());
 
 	SetPendingChanges();
+}
+
+void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
+	const wxString title = _("Slider Transfer");
+	auto warn = [&](const wxString& message) { wxMessageBox(message, title, wxOK | wxICON_WARNING, this); };
+	NiShape* ref = project->GetBaseShape();
+	if (!ref || glView->IsPivotAnchorCaptureActive() || !glView->GetOriginCount() || glView->GetOriginCount() > 2)
+		return warn(_("Use Edit > Edit Pivot Anchors to pick one reference vertex, or one per side for paired jewelry. Press Enter to finish."));
+	std::vector<int> anchors;
+	for (size_t i = 0; i < glView->GetOriginCount(); i++) {
+		if (glView->GetOriginShape(i) != ref->name.get())
+			return warn(_("Clear pivot anchors and pick vertices on the reference shape only."));
+		anchors.push_back(glView->GetOriginVertex(i));
+	}
+	NiShape* target = selectedItems.size() == 1 ? selectedItems.front()->GetShape() : nullptr;
+	if (!target || target == ref)
+		return warn(_("Select one outfit shape as the target."));
+	const std::string slider = editor.activeSlider;
+	size_t index = 0;
+	if (!editor.bEditSlider || !project->SliderIndexFromName(slider, index) || project->SliderZap(index) || project->SliderUV(index))
+		return warn(_("Click the pencil next to one position slider first."));
+
+	ProjectOperations ops(*project, editor);
+	std::vector<Vector3> body, delta, verts, existing;
+	std::vector<Triangle> surface, triangles;
+	if (!project->GetWorkNif()->GetVertsForShape(ref, body) || !project->GetWorkNif()->GetVertsForShape(target, verts)
+		|| !ops.GetSliderDeltas(ref, slider, delta).ok || !ops.GetSliderDeltas(target, slider, existing).ok
+		|| existing.size() != verts.size() || body.size() != delta.size())
+		return warn(_("Could not read the shape or slider data."));
+	ref->GetTriangles(surface);
+	target->GetTriangles(triangles);
+	const auto refToTarget = project->GetWorkAnim()->GetTransformGlobalToShape(target).ComposeTransforms(
+		project->GetWorkAnim()->GetTransformShapeToGlobal(ref));
+	for (size_t i = 0; i < body.size(); i++) {
+		body[i] = refToTarget.ApplyTransform(body[i]);
+		delta[i] = refToTarget.ApplyTransformToDiff(delta[i]);
+	}
+
+	wxDialog dialog(this, wxID_ANY, title);
+	auto* layout = new wxBoxSizer(wxVERTICAL);
+	auto addText = [&](const wxString& text) {
+		layout->Add(new wxStaticText(&dialog, wxID_ANY, text), 0, wxALL, 10);
+	};
+	addText(wxString::FromUTF8(ref->name.get()) + "  ->  " + wxString::FromUTF8(target->name.get())
+			+ "\n" + _("Slider: ") + wxString::FromUTF8(slider));
+	addText(anchors.size() == 1 ? _("One anchor moves the entire shape, including masked vertices.")
+								: _("Each connected piece follows its nearest anchor, including masked vertices."));
+	auto* mode = new wxChoice(&dialog, wxID_ANY);
+	mode->Append(_("Move only"));
+	mode->Append(_("Move and rotate around anchor"));
+	mode->Append(_("Move and rotate using patch centroid"));
+	mode->SetSelection(0);
+	layout->Add(mode, 0, wxEXPAND | wxALL, 10);
+	auto* report = new wxTextCtrl(&dialog, wxID_ANY, _("Analyze to compare with the current target morph."),
+								  wxDefaultPosition, dialog.FromDIP(wxSize(470, 130)), wxTE_MULTILINE | wxTE_READONLY);
+	layout->Add(report, 1, wxEXPAND | wxALL, 10);
+	addText(_("Apply replaces this slider on the entire target. Use Ctrl+Z to undo."));
+	auto* actions = new wxBoxSizer(wxHORIZONTAL);
+	auto* analyze = new wxButton(&dialog, wxID_ANY, _("Analyze"));
+	auto* apply = new wxButton(&dialog, wxID_OK, _("Apply"));
+	apply->Disable();
+	actions->Add(analyze, 0, wxRIGHT, 8);
+	actions->Add(apply, 0, wxRIGHT, 8);
+	actions->Add(new wxButton(&dialog, wxID_CANCEL, _("Cancel")));
+	layout->Add(actions, 0, wxALIGN_RIGHT | wxALL, 10);
+	dialog.SetSizerAndFit(layout);
+	std::unordered_map<uint16_t, Vector3> changes;
+	mode->Bind(wxEVT_CHOICE, [&](wxCommandEvent&) {
+		apply->Disable();
+		changes.clear();
+		report->ChangeValue(_("Mode changed. Analyze again."));
+	});
+	analyze->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+		changes.clear();
+		apply->Disable();
+		std::vector<Vector3> desired;
+		std::vector<MeshAnalysis::TransferFit> fits;
+		if (!MeshAnalysis::TransferRigidSlider(body, surface, delta, anchors, verts, triangles,
+											  static_cast<MeshAnalysis::TransferMode>(mode->GetSelection()), desired, fits)) {
+			report->ChangeValue(_("Check the reference patch and anchors. Each anchor needs a separate target piece. Try Move only for a narrow patch."));
+			return;
+		}
+		double sum = 0;
+		bool moved = false;
+		for (size_t i = 0; i < desired.size(); i++) {
+			auto change = desired[i] - existing[i];
+			if (!change.IsZero(true))
+				changes[static_cast<uint16_t>(i)] = change;
+			sum += change.dot(change);
+			moved |= !desired[i].IsZero(true);
+		}
+		wxString text;
+		for (size_t i = 0; i < fits.size(); i++) {
+			const auto& f = fits[i];
+			text += wxString::Format(_("Anchor %d: %zu target vertices, %zu neighbors\nPatch RMS %.5f, maximum %.5f\n"),
+									 anchors[i], f.assigned, f.samples, f.rms, f.maximum);
+		}
+		text += wxString::Format(_("RMS difference from current morph: %.5f NIF units"), std::sqrt(sum / desired.size()));
+		if (!moved)
+			text += _("\nNo motion at these anchors. Choose another slider or location.");
+		else if (changes.empty())
+			text += _("\nAlready applied.");
+		report->ChangeValue(text);
+		apply->Enable(moved && !changes.empty());
+	});
+	if (dialog.ShowModal() != wxID_OK || !apply->IsEnabled() || changes.empty() || !ConfirmSliderDataLocalForEdit(target, slider))
+		return;
+	auto undo = std::make_unique<UndoStateProject>();
+	auto result = ops.ChangeSliderDeltas(target, slider, changes, *undo);
+	if (!result.ok)
+		return warn(wxString::FromUTF8(result.error));
+	if (!undo->usss.empty())
+		glView->GetUndoHistory()->PushState(std::move(undo));
+	ApplyRefresh(result.refresh);
+	UpdateUndoTools();
 }
 
 void OutfitStudioFrame::OnSliderRigidify(wxCommandEvent& WXUNUSED(event)) {

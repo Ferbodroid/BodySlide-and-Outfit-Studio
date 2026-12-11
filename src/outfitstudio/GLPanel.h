@@ -74,6 +74,7 @@ public:
 	size_t GetOriginCount() const { return attachedPivotAnchors.size(); }
 	int GetSelectedOrigin() const { return selectedPivotAnchorIndex; }
 	const std::string& GetOriginShape(size_t i) const { return attachedPivotAnchors.at(i).shapeName; }
+	int GetOriginVertex(size_t i) const { return attachedPivotAnchors.at(i).vertexIndex; }
 	float GetOriginRadius(size_t i) const { return attachedPivotAnchors.at(i).radius; }
 	void SelectOrigin(int index);
 	void SetSelectedPivotAnchorRadius(float radius);

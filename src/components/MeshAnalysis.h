@@ -204,3 +204,20 @@ bool LimitWeights(std::vector<float>& weights, int maxInfluences, float pruneBel
 std::vector<float> WeightJump(const DenseWeights& weights, const std::vector<std::vector<int>>& neighbors);
 
 } // namespace MeshAnalysis
+
+namespace MeshAnalysis {
+enum class TransferMode { Move, Anchored, Centroid };
+
+struct TransferFit {
+	size_t samples = 0;
+	size_t assigned = 0;
+	double rms = 0;
+	double maximum = 0;
+};
+
+// All inputs in one coordinate space. Output is the desired morph, independent of existing target data.
+bool TransferRigidSlider(const std::vector<nifly::Vector3>& body, const std::vector<nifly::Triangle>& surface,
+						 const std::vector<nifly::Vector3>& delta, const std::vector<int>& anchors,
+						 const std::vector<nifly::Vector3>& target, const std::vector<nifly::Triangle>& triangles,
+						 TransferMode mode, std::vector<nifly::Vector3>& desired, std::vector<TransferFit>& fits);
+}

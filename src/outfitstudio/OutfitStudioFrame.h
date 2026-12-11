@@ -662,6 +662,7 @@ private:
 	void OnNewCombinedSlider(wxCommandEvent& event);
 	void OnSliderClone(wxCommandEvent& event);
 	void OnSliderNegate(wxCommandEvent& event);
+	void OnSliderTransfer(wxCommandEvent& event);
 	void OnSliderRigidify(wxCommandEvent& event);
 	void OnMaskAffected(wxCommandEvent& event);
 	void OnClearSlider(wxCommandEvent& event);
