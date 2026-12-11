@@ -1,3 +1,4 @@
+#include "components/MeshAnalysis.h"
 #include "components/AddOnSliders.h"
 #include "components/MaskOps.h"
 #include "components/TweakBrush.h"
@@ -2346,4 +2347,65 @@ TEST_CASE("Individual origin setup chooses the mirror plane before a gizmo strok
 		run(0);
 		CHECK(mesh.verts[2].x == Catch::Approx(3));
 	}
+}
+
+TEST_CASE("Split NIF targets share anchor coverage and undo stationary replacement", "[OutfitProject][Transfer]") {
+	using namespace MeshAnalysis;
+	ProjectFixture f;
+	REQUIRE(f.project.ImportNIF(WriteGridNif(f.folder.path, "Right.nif", "Right", 2, 0), false) == 0);
+	auto* nif = f.project.GetWorkNif();
+	auto* right = nif->FindBlockByName<NiShape>("Right");
+	REQUIRE(right);
+	std::vector<Vector3> leftPoints, rightPoints;
+	REQUIRE(nif->GetVertsForShape(f.skirt, leftPoints));
+	REQUIRE(nif->GetVertsForShape(right, rightPoints));
+	for (auto& v : leftPoints)
+		v.x -= 12;
+	nif->SetVertsForShape(f.skirt, leftPoints);
+	f.host.BuildMeshes();
+	std::vector<Triangle> leftTris, rightTris;
+	f.skirt->GetTriangles(leftTris);
+	right->GetTriangles(rightTris);
+	std::vector<Vector3> pivots{{-7,5,0},{5,5,0}};
+	std::vector<size_t> counts(2), leftGroups, rightGroups;
+	REQUIRE(AssignTransferParts(leftPoints, leftTris, pivots, leftGroups, &counts));
+	CHECK(counts[1] == 0);
+	REQUIRE(AssignTransferParts(rightPoints, rightTris, pivots, rightGroups, &counts));
+	CHECK(counts[0] == leftPoints.size());
+	CHECK(counts[1] == rightPoints.size());
+	std::vector<RigidMotion> motions;
+	REQUIRE(FitTransfer(pivots, {}, {{0,1,0},{}}, {0,1}, TransferMode::Move, false, motions));
+	REQUIRE(f.ops.SetSliderDeltas(right, "Grow", {{0,{0,0,2}}}, false).ok);
+	std::vector<Vector3> leftOld, rightOld;
+	REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Grow", leftOld).ok);
+	REQUIRE(f.ops.GetSliderDeltas(right, "Grow", rightOld).ok);
+	std::unordered_map<uint16_t,Vector3> changes;
+	double rms;
+	bool clears;
+	UndoStateProject step;
+	REQUIRE(TransferChanges(leftPoints, leftGroups, motions, {}, leftOld, false, rms, clears, &changes));
+	CHECK_FALSE(clears);
+	REQUIRE(f.ops.ChangeSliderDeltas(f.skirt, "Grow", changes, step).ok);
+	CHECK_FALSE(TransferChanges(rightPoints, rightGroups, motions, {}, rightOld, false, rms, clears, &changes));
+	CHECK(changes.empty());
+	REQUIRE(TransferChanges(rightPoints, rightGroups, motions, {}, rightOld, true, rms, clears, &changes));
+	CHECK(clears);
+	REQUIRE(f.ops.ChangeSliderDeltas(right, "Grow", changes, step).ok);
+	REQUIRE(step.usss.size() == 2);
+	auto verify = [&](bool applied) {
+		std::vector<Vector3> leftNow, rightNow;
+		REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Grow", leftNow).ok);
+		REQUIRE(f.ops.GetSliderDeltas(right, "Grow", rightNow).ok);
+		for (size_t i = 0; i < leftNow.size(); i++)
+			CHECK((leftNow[i] - (applied ? Vector3(0,1,0) : leftOld[i])).IsZero(true));
+		for (size_t i = 0; i < rightNow.size(); i++)
+			CHECK((rightNow[i] - (applied ? Vector3() : rightOld[i])).IsZero(true));
+		if (applied)
+			CHECK_FALSE(TransferChanges(rightPoints, rightGroups, motions, {}, rightNow, true, rms, clears));
+	};
+	verify(true);
+	f.ops.ApplyShapeEdits(step, true);
+	verify(false);
+	f.ops.ApplyShapeEdits(step, false);
+	verify(true);
 }

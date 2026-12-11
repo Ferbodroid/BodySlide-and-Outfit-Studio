@@ -934,7 +934,7 @@ std::vector<int> DetectTransferAnchors(const std::vector<Vector3>& source, const
 }
 
 bool AssignTransferParts(const std::vector<Vector3>& target, const std::vector<Triangle>& triangles,
-						 const std::vector<Vector3>& pivots, std::vector<size_t>& owner) {
+						 const std::vector<Vector3>& pivots, std::vector<size_t>& owner, std::vector<size_t>* selectionCounts) {
 	// Welding hashes positions into signed integer cells of width 0.0001.
 	auto invalid = [](const Vector3& p) {
 		return !(std::abs(p.x) < 9e14f && std::abs(p.y) < 9e14f && std::abs(p.z) < 9e14f);
@@ -959,6 +959,14 @@ bool AssignTransferParts(const std::vector<Vector3>& target, const std::vector<T
 			owner[i] = (sums[k] - mid * static_cast<float>(sizes[k])).dot(axis) > 0 ? 1 : 0;
 		}
 	}
+	// Keep connectivity local to each NIF shape. Only coverage spans the selection.
+	if (selectionCounts) {
+		if (selectionCounts->size() != pivots.size())
+			return false;
+		for (size_t group : owner)
+			++(*selectionCounts)[group];
+		return true;
+	}
 	return pivots.size() == 1 || (std::find(owner.begin(), owner.end(), 0) != owner.end()
 		&& std::find(owner.begin(), owner.end(), 1) != owner.end());
 }
@@ -966,6 +974,41 @@ bool AssignTransferParts(const std::vector<Vector3>& target, const std::vector<T
 Vector3 RigidMotion::Delta(const Vector3& point) const {
 	const auto offset = point - pivot;
 	return movement + (turn.Apply(offset) - offset);
+}
+
+bool TransferChanges(const std::vector<Vector3>& points, const std::vector<size_t>& groups,
+					 const std::vector<RigidMotion>& motions, const MatTransform& toLocal,
+					 const std::vector<Vector3>& previous, bool replace, double& rms, bool& clears,
+					 std::unordered_map<uint16_t, Vector3>* changes) {
+	rms = 0;
+	clears = false;
+	if (changes)
+		changes->clear();
+	if (points.empty() || points.size() > UINT16_MAX || groups.size() != points.size() || previous.size() != points.size())
+		return false;
+	bool moved = false, different = false;
+	std::unordered_map<uint16_t, Vector3> pending;
+	double sum = 0;
+	for (size_t i = 0; i < points.size(); i++) {
+		if (groups[i] >= motions.size() || (!replace && !previous[i].IsZero()))
+			return false;
+		auto delta = toLocal.ApplyTransformToDiff(motions[groups[i]].Delta(points[i]));
+		auto diff = delta - previous[i];
+		if (!std::isfinite(diff.length2()))
+			return false;
+		moved |= !delta.IsZero(true);
+		if (!diff.IsZero(true)) {
+			different = true;
+			if (changes)
+				pending.emplace(static_cast<uint16_t>(i), diff);
+		}
+		sum += diff.length2();
+	}
+	rms = std::sqrt(sum / points.size());
+	clears = different && !moved;
+	if (changes)
+		changes->swap(pending);
+	return different;
 }
 
 bool FitTransfer(const std::vector<Vector3>& body, const std::vector<Triangle>& surface,
@@ -1026,9 +1069,11 @@ bool FitTransfer(const std::vector<Vector3>& body, const std::vector<Triangle>& 
 				double error = (from[i] + motion.Delta(from[i]) - to[i]).length();
 				if (!std::isfinite(error))
 					return false;
+				motion.fit.motionRms += (to[i] - from[i]).length2();
 				motion.fit.rms += error * error;
 				motion.fit.maximum = std::max(motion.fit.maximum, error);
 			}
+			motion.fit.motionRms = std::sqrt(motion.fit.motionRms / from.size());
 			motion.fit.rms = std::sqrt(motion.fit.rms / from.size());
 			motions.push_back(motion);
 		}
@@ -1078,11 +1123,14 @@ bool FitTransfer(const std::vector<Vector3>& body, const std::vector<Triangle>& 
 			double error = (fit.Apply(from[i]) - to[i]).length();
 			if (!std::isfinite(error))
 				return false;
+			stats.motionRms += (to[i] - from[i] + delta[a]).length2();
 			stats.rms += error * error;
 			stats.maximum = std::max(stats.maximum, error);
 		}
-		if (count)
+		if (count) {
 			stats.rms = std::sqrt(stats.rms / count);
+			stats.motionRms = std::sqrt(stats.motionRms / count);
+		}
 		motions.push_back({body[a], delta[a], fit, stats});
 	}
 	return true;

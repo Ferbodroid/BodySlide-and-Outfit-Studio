@@ -580,3 +580,15 @@ TEST_CASE("Transfer preserves a stationary side and rejects invalid geometry", "
 	std::vector<size_t> groups;
 	CHECK_FALSE(AssignTransferParts(movement, {}, {source[0], source[1]}, groups));
 }
+
+TEST_CASE("Fit review compares residual with source motion for both source types", "[MeshAnalysis][Transfer]") {
+	using namespace MeshAnalysis;
+	std::vector<Vector3> points{{0,0,0},{1,0,0},{0,1,0}};
+	std::vector<RigidMotion> fit;
+	for (bool master : {false,true}) {
+		REQUIRE(FitTransfer(points, {{0,1,2}}, {{0,1,0},{0,1,0},{0,1,0}}, {0}, TransferMode::Move, master, fit));
+		CHECK_FALSE(fit[0].fit.NeedsReview());
+		REQUIRE(FitTransfer(points, {{0,1,2}}, {{0,1,0},{0,-1,0},{0,1,0}}, {0}, TransferMode::Move, master, fit));
+		CHECK(fit[0].fit.NeedsReview());
+	}
+}

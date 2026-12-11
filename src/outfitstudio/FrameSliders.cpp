@@ -1047,6 +1047,7 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 	};
 	std::vector<Target> targets;
 	std::vector<Batch> plan;
+	size_t clearing = 0, poorFits = 0;
 	std::vector<int> anchors;
 	std::vector<Vector3> body;
 	std::vector<Triangle> surface;
@@ -1055,6 +1056,7 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 	ProjectOperations ops(*project, editor);
 	auto invalidate = [&]() {
 		plan.clear();
+		clearing = poorFits = 0;
 		apply->Disable();
 		report->ChangeValue(_("Analyze to review changes. One undo step per changed slider."));
 	};
@@ -1189,31 +1191,14 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 	// Keep only the fitted motions and part assignments between Analyze and Apply.
 	// A dense per-slider copy of every variant would be expensive on large projects.
 	using Changes = std::unordered_map<uint16_t, Vector3>;
-	auto calculate = [&](const Batch& batch, const Target& t, Changes* changes, double& rms) {
+	auto calculate = [&](const Batch& batch, const Target& t, Changes* changes, double& rms, bool& clears) {
 		if (!overwrite->GetValue() && project->SliderDataIsExternal(batch.name, t.shape))
 			return false;
 		std::vector<Vector3> previous;
 		if (!ops.GetSliderDeltas(t.shape, batch.name, previous).ok || previous.size() != t.points.size())
 			return false;
-		double sum = 0;
-		bool moved = false, different = false;
-		for (size_t i = 0; i < previous.size(); i++) {
-			if (!overwrite->GetValue() && !previous[i].IsZero())
-				return false;
-			auto delta = t.toLocal.ApplyTransformToDiff(batch.motions[t.groups[i]].Delta(t.points[i]));
-			auto diff = delta - previous[i];
-			if (!std::isfinite(diff.length2()))
-				return false;
-			moved |= !delta.IsZero(true);
-			if (!diff.IsZero(true)) {
-				different = true;
-				if (changes)
-					changes->emplace(static_cast<uint16_t>(i), diff);
-			}
-			sum += diff.length2();
-		}
-		rms = std::sqrt(sum / previous.size());
-		return moved && different;
+		return TransferChanges(t.points, t.groups, batch.motions, t.toLocal, previous,
+							   overwrite->GetValue(), rms, clears, changes);
 	};
 	analyze->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
 		invalidate();
@@ -1231,6 +1216,7 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 		};
 		for (auto* shape : sources)
 			usage[targetName(shape)]++;
+		std::vector<size_t> coverage(pivots.size());
 		wxString text;
 		for (auto& t : targets) {
 			if (usage[targetName(t.shape)] > 1) {
@@ -1239,14 +1225,18 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 			}
 			std::vector<Triangle> triangles;
 			t.shape->GetTriangles(triangles);
-			if (!AssignTransferParts(t.points, triangles, pivots, t.groups)) {
-				report->ChangeValue(wxString::FromUTF8(t.shape->name.get()) + _(": each anchor needs a separate piece. Try one anchor or deselect this shape."));
+			if (!AssignTransferParts(t.points, triangles, pivots, t.groups, &coverage)) {
+				report->ChangeValue(wxString::FromUTF8(t.shape->name.get()) + _(": invalid target or anchor geometry."));
 				return;
 			}
 			text += wxString::FromUTF8(t.shape->name.get());
 			for (size_t k = 0; k < anchors.size(); k++)
 				text += wxString::Format(_("  Anchor %d: %zu vertices"), anchors[k], size_t(std::count(t.groups.begin(), t.groups.end(), k)));
 			text += "\n";
+		}
+		if (std::find(coverage.begin(), coverage.end(), 0) != coverage.end()) {
+			report->ChangeValue(_("Each anchor needs a piece somewhere in the selection. Select both sides or use one anchor."));
+			return;
 		}
 		size_t count = 0, requested = 0;
 		auto fitMode = origin != ref && mode->GetSelection() ? TransferMode::Centroid : static_cast<TransferMode>(mode->GetSelection());
@@ -1275,18 +1265,33 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 				auto& f = batch.motions[k].fit;
 				text += wxString::Format(_("  Anchor %d: %zu samples, RMS %.5f, maximum %.5f\n"), anchors[k], f.samples, f.rms, f.maximum);
 			}
+			bool review = std::any_of(batch.motions.begin(), batch.motions.end(),
+									  [](const RigidMotion& m) { return m.fit.NeedsReview(); });
+			if (review)
+				text += _("  Check fit: RMS error exceeds 25% of source movement.\n");
 			for (size_t j = 0; j < targets.size(); j++) {
 				double rms;
-				if (!calculate(batch, targets[j], nullptr, rms))
+				bool clears;
+				if (!calculate(batch, targets[j], nullptr, rms, clears))
 					continue;
+				if (clears) {
+					clearing++;
+					text += _("  CLEAR existing morph: ");
+				}
 				batch.targets.push_back(j);
 				count++;
 				text += "  " + wxString::FromUTF8(targets[j].shape->name.get()) + wxString::Format(_("  RMS change %.5f NIF units\n"), rms);
 			}
-			if (!batch.targets.empty())
+			if (!batch.targets.empty()) {
+				poorFits += review;
 				plan.push_back(std::move(batch));
+			}
 		}
 		wxString summary = wxString::Format(_("Changes: %zu across %zu sliders. Skipped: %zu.\n"), count, plan.size(), requested * targets.size() - count);
+		if (clearing)
+			summary += wxString::Format(_("Stationary targets: %zu existing morphs will be cleared.\n"), clearing);
+		if (poorFits)
+			summary += wxString::Format(_("Review %zu sliders with high fitting error before applying.\n"), poorFits);
 		if (!requested)
 			summary += _("Choose at least one position slider.\n");
 		else if (!overwrite->GetValue())
@@ -1308,8 +1313,12 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 		for (size_t j : batch.targets)
 			if (project->SliderDataIsExternal(batch.name, targets[j].shape))
 				external++;
-	if (external || plan.size() > 40 || (overwrite->GetValue() && (targets.size() > 1 || plan.size() > 1))) {
+	if (clearing || poorFits || external || plan.size() > 40 || (overwrite->GetValue() && (targets.size() > 1 || plan.size() > 1))) {
 		wxString message = wxString::Format(_("Apply changes to %zu sliders? Each changed slider uses one undo step."), plan.size());
+		if (poorFits)
+			message += wxString::Format(_("\n%zu sliders have RMS fit error above 25%% of source movement. Check the fit before saving."), poorFits);
+		if (clearing)
+			message += wxString::Format(_("\n%zu existing morphs will be cleared because the target is stationary."), clearing);
 		if (overwrite->GetValue())
 			message += _("\nExisting target morphs listed in the analysis will be replaced.");
 		if (external)
@@ -1329,7 +1338,8 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
 				auto& t = targets[j];
 				Changes changes;
 				double rms;
-				if (!calculate(batch, t, &changes, rms)) {
+				bool clears;
+				if (!calculate(batch, t, &changes, rms, clears)) {
 					failure = _("Target data changed. Analyze again.");
 					break;
 				}
