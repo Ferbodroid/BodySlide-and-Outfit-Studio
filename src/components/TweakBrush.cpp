@@ -1244,9 +1244,9 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 
 		Vector3 a = modelSpace ? pick.origin - pick.center : m->TransformPosModelToMesh(pick.origin) - center;
 		Vector3 b = modelSpace ? pickInfo.origin - pick.center : m->TransformPosModelToMesh(pickInfo.origin) - center;
-		Vector3 dist = a + b;
+		Vector3 dist = b - a;
 
-		float scale = (dist.x + dist.y) / 2.0f;
+		float scale = aligned ? dist.dot(pick.view) : (dist.x + dist.y) / 2.0f;
 		scale = fabs(1.0f + scale / 10.0f);
 		if (scale > EPSILON)
 			xform.PushScale(scale, scale, scale);
@@ -1280,7 +1280,7 @@ void TB_XForm::brushAction(Mesh* m, TweakPickInfo& pickInfo, const int*, int, Un
 				continue;
 			const bool left = origin.position.x < mirrorPlaneX - EPSILON;
 			const bool right = origin.position.x > mirrorPlaneX + EPSILON;
-			regions.push_back({origin.position, origin.radius, bMirror && hasLeft && right, origin.frame});
+			regions.push_back({origin.position, origin.radius, bMirror && (mirrorFromRight ? hasRight && left : hasLeft && right), origin.frame});
 			if (bMirror && ((left && !hasRight) || (right && !hasLeft))) {
 				GizmoFrame reflected = origin.frame;
 				reflected.x.y *= -1; reflected.x.z *= -1;

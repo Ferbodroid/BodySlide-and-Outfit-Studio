@@ -385,6 +385,7 @@ class TB_XForm : public TweakBrush {
 	bool useInfluenceOrigins = false;
 	GizmoFrame activeFrame;
 	bool aligned = false;
+	bool mirrorFromRight = false;
 	float mirrorPlaneX = 0.0f;
 
 public:
@@ -398,7 +399,11 @@ public:
 	void GetWorkingPlane(nifly::Vector3& outPlaneNormal, float& outPlaneDist);
 	int CachedPointIndex(Mesh*, int query) { return query; }
 	void SetXFormType(int type) { xformType = type; }
-	void SetFrame(const GizmoFrame& frame, bool enabled) { activeFrame = frame; aligned = enabled; }
+	void SetFrame(const GizmoFrame& frame, bool enabled, bool fromRight = false) {
+		activeFrame = frame;
+		aligned = enabled;
+		mirrorFromRight = fromRight;
+	}
 	void SetMirrorPlaneX(float x) { mirrorPlaneX = x; }
 	void SetInfluenceOrigins(const std::vector<TweakBrushInfluenceOrigin>& origins) {
 		influenceOrigins = origins;

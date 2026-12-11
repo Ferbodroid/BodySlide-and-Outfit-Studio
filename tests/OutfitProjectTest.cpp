@@ -2180,6 +2180,32 @@ TEST_CASE("Gizmo transforms use individual origins and the selected mirror plane
 		CHECK(mesh.verts[2].DistanceTo(initial[2] + Vector3(0, 0, 1)) < 0.0001f);
 		CHECK(mesh.verts[4] == initial[4]);
 	}
+	SECTION("Shared normal orientation scales along the tilted local Z axis") {
+		GizmoFrame tilted{{0, 1, 0}, {0, 0, 1}, {1, 0, 0}};
+		brush.SetFrame(tilted, true);
+		brush.ClearInfluenceOrigins();
+		pick.view = {0, 0, 1};
+		drag.origin = pick.origin + tilted.z * 10;
+		apply(2);
+		for (int i = 0; i < mesh.nVerts; ++i)
+			CHECK(mesh.verts[i].x == Catch::Approx(5 + 2 * (initial[i].x - 5)));
+	}
+	SECTION("The active right origin follows its gizmo under X Mirror") {
+		brush.SetFrame({}, true, true);
+		brush.setMirror(true);
+		brush.SetMirrorPlaneX(5);
+		drag.origin = pick.origin + Vector3(1, 0, 0);
+		apply(0);
+		CHECK(mesh.verts[0].x == Catch::Approx(1));
+		CHECK(mesh.verts[2].x == Catch::Approx(9));
+	}
+	SECTION("Uniform scale begins at identity for an off-center pick") {
+		pick.origin = Vector3(7, 3, 1);
+		drag.origin = pick.origin;
+		apply(3);
+		for (int i = 0; i < mesh.nVerts; ++i)
+			CHECK(mesh.verts[i].DistanceTo(initial[i]) < 0.0001f);
+	}
 	SECTION("Rotate the two neighborhoods independently") {
 		apply(1);
 		for (int i : {0, 2, 4})

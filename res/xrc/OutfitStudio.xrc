@@ -260,7 +260,7 @@
 							</object>
 							<object class="tool" name="btnClearPivotAnchors">
 								<label>Clear Pivot Anchors</label>
-								<tooltip>Remove all individual-origin anchors and influence regions.</tooltip>
+								<tooltip>Remove all pivot anchors and their influence regions.</tooltip>
 								<bitmap default_size="24,24">$(AppDir)\res\images\ClearPivotAnchors.svg</bitmap>
 								<bitmap2 default_size="24,24">$(AppDir)\res\images\ClearPivotAnchors_d.svg</bitmap2>
 							</object>
@@ -2476,7 +2476,7 @@
 			</object>
 			<object class="wxMenuItem" name="editClearPivotAnchors">
 				<label>Clear Pivot Anchors</label>
-				<help>Remove all attached individual-origin anchors and their influence radii.</help>
+				<help>Remove all pivot anchors and their influence regions.</help>
 			</object>
 			<object class="separator" />
 			<object class="wxMenuItem" name="btnXMirror">

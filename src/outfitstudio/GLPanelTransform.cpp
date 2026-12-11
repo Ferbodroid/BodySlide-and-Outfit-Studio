@@ -45,18 +45,31 @@ void wxGLPanel::UpdateOriginFrames() {
 	const auto& anchors = pivotAnchorCaptureActive ? pendingPivotAnchors : attachedPivotAnchors;
 	if ((!normalOrientation && !showOriginAxes) || nodesMode || bonesMode || anchors.empty())
 		return;
-	Vector3 sum;
-	for (const auto& anchor : anchors) {
-		Vector3 normal;
+	// Visit each source shape once, even when several anchors share the mesh.
+	std::unordered_map<Mesh*, std::unordered_map<int, size_t>> vertices;
+	std::vector<Vector3> normals(anchors.size());
+	for (size_t i = 0; i < anchors.size(); ++i) {
+		const auto& anchor = anchors[i];
 		Mesh* mesh = gls.GetMesh(anchor.shapeName);
-		if (mesh && anchor.vertexIndex >= 0 && anchor.vertexIndex < mesh->nVerts) {
-			for (int i = 0; i < mesh->nTris; ++i) {
-				const auto& tri = mesh->tris[i];
-				if (tri.p1 == anchor.vertexIndex || tri.p2 == anchor.vertexIndex || tri.p3 == anchor.vertexIndex)
-					normal += tri.trinormal(mesh->verts.get());
+		if (mesh && anchor.vertexIndex >= 0 && anchor.vertexIndex < mesh->nVerts)
+			vertices[mesh][anchor.vertexIndex] = i;
+	}
+	for (const auto& [mesh, indices] : vertices) {
+		for (int i = 0; i < mesh->nTris; ++i) {
+			const auto& tri = mesh->tris[i];
+			for (int vertex : {tri.p1, tri.p2, tri.p3}) {
+				auto found = indices.find(vertex);
+				if (found != indices.end())
+					normals[found->second] += tri.trinormal(mesh->verts.get());
 			}
+		}
+		for (const auto& entry : indices) {
+			auto& normal = normals[entry.second];
 			normal = mesh->TransformDirMeshToModel(normal);
 		}
+	}
+	Vector3 sum;
+	for (const auto& normal : normals) {
 		anchorFrames.push_back(FrameFromNormal(normal));
 		if (normal.length() > EPSILON)
 			sum += anchorFrames.back().z;
@@ -83,7 +96,14 @@ bool wxGLPanel::StartTransform(const wxPoint& screenPos) {
 
 	std::string mname = hitMesh->shapeName;
 	const bool aligned = normalOrientation && !nodesMode && !bonesMode && !attachedPivotAnchors.empty();
-	translateBrush.SetFrame(gizmoFrame, aligned);
+	bool mirrorFromRight = false;
+	if (aligned && individualOrigins) {
+		const auto& anchor = attachedPivotAnchors[static_cast<size_t>(selectedPivotAnchorIndex) < attachedPivotAnchors.size() ? selectedPivotAnchorIndex : 0];
+		Mesh* mesh = gls.GetMesh(anchor.shapeName);
+		if (mesh && anchor.vertexIndex >= 0 && anchor.vertexIndex < mesh->nVerts)
+			mirrorFromRight = mesh->TransformPosMeshToModel(mesh->verts[anchor.vertexIndex]).x > xformCenter.x;
+	}
+	translateBrush.SetFrame(gizmoFrame, aligned, mirrorFromRight);
 	if (aligned) {
 		const bool uniform = mname == "ScaleUniformMesh";
 		const int type = uniform ? 3 : mname.find("Rotate") != std::string::npos ? 1 :
@@ -101,6 +121,13 @@ bool wxGLPanel::StartTransform(const wxPoint& screenPos) {
 		tpi.normal /= tpi.normal.length();
 		if (!gls.CollidePlane(screenPos.x, screenPos.y, tpi.origin, tpi.normal, tpi.center.dot(tpi.normal)))
 			return false;
+		if (uniform) {
+			Vector3 above;
+			if (!gls.CollidePlane(screenPos.x, screenPos.y - 1, above, tpi.normal, tpi.center.dot(tpi.normal)))
+				return false;
+			tpi.view = above - tpi.origin;
+			tpi.view.Normalize();
+		}
 	}
 	else if (mname.find("Move") != std::string::npos) {
 		translateBrush.SetXFormType(0);
@@ -301,7 +328,8 @@ void wxGLPanel::UpdateTransform(const wxPoint& screenPos) {
 
 	if (!nodesMode && !bonesMode) {
 		translateBrush.GetWorkingPlane(pn, pd);
-		gls.CollidePlane(screenPos.x, screenPos.y, tpi.origin, pn, pd);
+		if (!gls.CollidePlane(screenPos.x, screenPos.y, tpi.origin, pn, pd))
+			return;
 		activeStroke->updateStroke(tpi);
 		ShowTransformTool();
 		return;
@@ -689,10 +717,10 @@ void wxGLPanel::ShowTransformTool(bool show) {
 
 void wxGLPanel::UpdateTransformCenter() {
 	// Keep the center fixed for the duration of a transform stroke.
-	if (isTransforming && !attachedPivotAnchors.empty())
+	if (!nodesMode && !bonesMode && isTransforming && !attachedPivotAnchors.empty())
 		return;
 
-	if (ResolveAttachedPivotCenter(xformCenter))
+	if (!nodesMode && !bonesMode && ResolveAttachedPivotCenter(xformCenter))
 		return;
 
 	bool centerSet = false;
@@ -771,8 +799,12 @@ void wxGLPanel::UpdateAttachedPivotMarkers(const Vector3& center) {
 
 		const bool selected = activeTool == ToolID::OriginRadius && static_cast<int>(i) == selectedPivotAnchorIndex;
 		Mesh* marker = gls.AddVis3dSphere(pos, 0.035f, selected ? Vector3(0.65f, 1.0f, 0.8f) : Vector3(0.2f, 0.85f, 1.0f), "AttachedPivotAnchor_" + std::to_string(i));
-		if (marker)
+		if (marker) {
 			marker->prop.alpha = markerAlpha;
+			// The radius tool picks markers in screen space. Keep the marker
+			// from intercepting an overlapping transform handle.
+			marker->bvh.reset();
+		}
 
 		if (showOriginAxes && i < anchorFrames.size()) {
 			const auto& frame = anchorFrames[i];
@@ -790,8 +822,10 @@ void wxGLPanel::UpdateAttachedPivotMarkers(const Vector3& center) {
 		if (individualOrigins && anchors[i].radius > EPSILON) {
 			const float ringThickness = std::max(0.004f, anchors[i].radius * 0.015f);
 			Mesh* radiusRing = gls.AddVis3dRing(pos, normal, anchors[i].radius, ringThickness, Vector3(0.2f, 0.85f, 1.0f), radiusName);
-			if (radiusRing)
+			if (radiusRing) {
 				radiusRing->prop.alpha = markerAlpha;
+				radiusRing->bvh.reset();
+			}
 		}
 		else {
 			gls.DeleteOverlay(radiusName);
@@ -800,8 +834,10 @@ void wxGLPanel::UpdateAttachedPivotMarkers(const Vector3& center) {
 	}
 
 	Mesh* centerMarker = gls.AddVis3dSphere(center, 0.075f, Vector3(1.0f, 0.65f, 0.1f), "AttachedPivotCenter");
-	if (centerMarker)
+	if (centerMarker) {
 		centerMarker->prop.alpha = markerAlpha;
+		centerMarker->bvh.reset();
+	}
 }
 
 void wxGLPanel::UpdateAttachedPivot() {
