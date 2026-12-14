@@ -553,6 +553,7 @@ add_library(bsos_mcp STATIC
 	src/mcp/McpToolsTextures.cpp
 	src/mcp/McpToolsView.cpp
 	src/mcp/McpToolsAnchors.cpp
+	src/mcp/McpToolsTransfer.cpp
 	src/mcp/OutfitStudioMcp.cpp
 )
 target_link_libraries(bsos_mcp PUBLIC bsos_project bsos_render bsos_physics)

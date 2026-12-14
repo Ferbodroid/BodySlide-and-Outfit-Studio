@@ -52,7 +52,7 @@ const std::set<std::string> AutoSnapshotTools = {
 	"edit_bone", "duplicate_bones", "mirror_bones", "delete_bones", "set_bone_transforms", "transfer_weights", "remove_skinning",
 	"apply_pose_to_mesh", "fix_bad_bones", "new_slider", "clone_slider", "negate_sliders", "clear_slider_data",
 	"delete_sliders", "set_slider_properties", "import_slider_data", "physics_data", "transfer_zaps", "auto_fix_clipping", "import_from_game",
-	"fit_to_body", "make_contact_morph", "make_physics_chains",
+	"fit_to_body", "make_contact_morph", "make_physics_chains", "apply_slider_transfer",
 };
 
 // Tools of AutoSnapshotTools whose preview: true only measures, which needs no snapshot
@@ -98,6 +98,7 @@ OutfitStudioMcp::OutfitStudioMcp(IStudioSession& inSession)
 	AddAutomationTools(*this);
 	AddViewTools(*this);
 	AddPivotAnchorTools(*this);
+	AddTransferTools(*this);
 	AddSliderTools(*this);
 	AddConversionTools(*this);
 	AddEditTools(*this);
