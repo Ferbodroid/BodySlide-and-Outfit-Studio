@@ -127,11 +127,17 @@ public:
 	std::string busy;
 	bool failRefresh = false;
 	bool failEditor = false;
+	std::function<void()> onNextEditor;
 
 	TestSession() { host.project = &project; }
 
 	OutfitProject* GetProject() override { return &project; }
 	EditorState& Editor() override {
+		if (onNextEditor) {
+			auto callback = std::move(onNextEditor);
+			onNextEditor = nullptr;
+			callback();
+		}
 		if (failEditor)
 			throw std::runtime_error("Editor unavailable");
 		return editor;
@@ -764,6 +770,25 @@ TEST_CASE("Transfer failures retain recovery data and report actual writes", "[M
 		CHECK(failed.data.at("completed") == false);
 		CHECK(failed.data.at("appliedTargets") == 0);
 		CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+		REQUIRE_FALSE(mcp.CallTool("snapshot_restore", {{"name", failed.data.at("autoSnapshot")}}).isError);
+	}
+	SECTION("An interrupted mutation leaves changed data without a returned undo step") {
+		auto* skirt = mcp.Shape("Skirt");
+		f.session.host.onMeshRead = [&] {
+			// Simulate a lower-level write followed by an exception after checkpoint capture.
+			f.session.onNextEditor = [&] {
+				f.session.project.SetSliderFromDiff("Grow", skirt, {{0, Vector3(0, 0, 0.5f)}});
+				throw std::runtime_error("Interrupted mutation");
+			};
+		};
+		auto failed = mcp.CallTool("apply_slider_transfer", args);
+		f.session.host.onMeshRead = nullptr;
+		REQUIRE(failed.isError);
+		CHECK(failed.data.at("changed") == true);
+		CHECK(failed.data.at("partial") == true);
+		CHECK(failed.data.at("completed") == false);
+		CHECK(failed.data.at("appliedTargets") == 0);
+		CHECK(f.session.pendingChanges);
 		REQUIRE_FALSE(mcp.CallTool("snapshot_restore", {{"name", failed.data.at("autoSnapshot")}}).isError);
 	}
 	SECTION("Refresh fails after the write") {

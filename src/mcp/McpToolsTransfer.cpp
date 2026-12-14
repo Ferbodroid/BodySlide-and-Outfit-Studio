@@ -481,6 +481,7 @@ struct TransferStatusReport {
 	size_t appliedSliders = 0;
 	size_t localizedTargets = 0;
 	bool projectChanged = false;
+	bool writeAttempted = false;
 	std::string failure;
 
 	McpToolResult Result(const TransferPlan& plan) const {
@@ -520,6 +521,7 @@ void ApplyTransferPlan(OutfitStudioMcp& mcp, const json& args, TransferPlan& pla
 				status.failure = "Target data changed after analysis. Analyze the transfer again.";
 				break;
 			}
+			status.writeAttempted = true;
 			if (project.SliderDataIsExternal(batch.name, target.shape) && plan.replace) {
 				if (project.EnsureSliderDataLocal(batch.name, target.shape).empty()) {
 					status.failure = "Could not make linked slider data local.";
@@ -644,6 +646,18 @@ void AddTransferTools(OutfitStudioMcp& mcp) {
 		}
 		catch (const std::exception& error) {
 			status.failure = std::string("Transfer interrupted: ") + error.what();
+			// A mutator may throw after changing a receiver but before returning its undo step.
+			if (!status.projectChanged) {
+				try {
+					status.projectChanged = BuildTransferPlan(mcp, args).fingerprint != plan.fingerprint;
+				}
+				catch (const std::exception&) {
+					// Keep the original error and checkpoint if the project cannot be inspected.
+					status.projectChanged = status.writeAttempted;
+					if (status.writeAttempted)
+						status.failure += " Could not verify the project. Restore autoSnapshot before saving.";
+				}
+			}
 			if (status.projectChanged)
 				mcp.Session().SetPendingChanges();
 		}
