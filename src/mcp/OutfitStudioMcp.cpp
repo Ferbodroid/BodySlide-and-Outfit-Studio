@@ -29,21 +29,17 @@ constexpr const char* InterfaceVersion = "1.0.0";
 constexpr const char* Instructions =
 	"Controls the open Outfit Studio window: its project (outfit shapes, sliders, bone weights) and "
 	"the reference body it is converted to. Changes show in the window and can be undone there. "
-	"Start with get_status. Tools refuse to run while a dialog is open, a brush stroke or transform is active, "
-	"animation is playing, or another operation is running. set_pivot_anchor_state and apply_slider_transfer also refuse while physics "
-	"preview is pumping. "
+	"Start with get_status. Tools refuse to run while the user has a dialog open or is painting. "
 	"File paths can be absolute or relative to the BodySlide folder. Tools that change the project in ways the "
 	"window can't undo take an automatic snapshot first (autoSnapshot in their result); snapshot_restore goes back "
 	"to it and snapshot_diff shows what changed. Before saving, validate_project checks for problems in game. "
-	"For anchored gizmo setup, get_pivot_anchors reads the committed anchors and set_pivot_anchor_state changes anchors and gizmo options. "
-	"For whole-piece slider transfer, run analyze_slider_transfer first and pass its planFingerprint to apply_slider_transfer. "
 	"To give an existing body or outfit more sliders or zaps (shape options, squish sliders) without replacing or "
 	"editing its project, make an add-on of it with create_derived_project. "
 	"Before a task, read its guide with get_guide: basics (read first), body-conversion, conform-sliders, "
 	"fix-clipping, bone-weights, cross-game, external-models, posing and physics-chains.";
 
-// Tools that need a project checkpoint before changing project data. This covers changes that window undo
-// can't fully restore as well as operations with linked-data or partial-write failure modes.
+// Tools that change the project in ways the window's undo can't take back. An automatic snapshot is taken
+// before each, so an agent can always go back.
 const std::set<std::string> AutoSnapshotTools = {
 	"run_steps", "run_automation_script", "load_reference", "add_project", "import_file", "load_from_archive",
 	"conform_sliders", "fix_clipping", "set_slider_deltas", "scale_slider_deltas", "smooth_slider_deltas",
