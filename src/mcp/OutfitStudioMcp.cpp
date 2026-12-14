@@ -56,11 +56,8 @@ const std::set<std::string> AutoSnapshotTools = {
 	"edit_bone", "duplicate_bones", "mirror_bones", "delete_bones", "set_bone_transforms", "transfer_weights", "remove_skinning",
 	"apply_pose_to_mesh", "fix_bad_bones", "new_slider", "clone_slider", "negate_sliders", "clear_slider_data",
 	"delete_sliders", "set_slider_properties", "import_slider_data", "physics_data", "transfer_zaps", "auto_fix_clipping", "import_from_game",
-	"fit_to_body", "make_contact_morph", "make_physics_chains", "apply_slider_transfer",
+	"fit_to_body", "make_contact_morph", "make_physics_chains",
 };
-
-// Tools whose safety contract depends on having a recoverable snapshot before they write.
-const std::set<std::string> SnapshotRequiredTools = {"apply_slider_transfer"};
 
 // Tools of AutoSnapshotTools whose preview: true only measures, which needs no snapshot
 const std::set<std::string> ReadOnlyPreviewTools = {"make_contact_morph", "make_physics_chains"};
@@ -69,7 +66,7 @@ const std::set<std::string> ReadOnlyPreviewTools = {"make_contact_morph", "make_
 const std::set<std::string> DestructiveTools = {
 	"new_project", "load_project", "create_derived_project", "save_project", "export_file", "export_slider_data", "save_preset",
 	"save_pose", "mask_file", "snapshot_delete", "snapshot_restore", "write_material", "convert_textures",
-	"build_outfits", "write_physics_xml",
+	"build_outfits", "write_physics_xml", "apply_slider_transfer",
 };
 
 const char* LevelName(HostMessageLevel level) {
@@ -221,7 +218,6 @@ OutfitStudioMcp::ProgressHandler OutfitStudioMcp::OnMainThread(Handler handler, 
 
 				// A snapshot to go back to, the window can't undo what the tool does. A preview changes nothing.
 				std::string snapshotName;
-				std::string snapshotError;
 				const bool preview = ReadOnlyPreviewTools.count(toolName) && args.is_object() && args.contains("preview") && args["preview"].is_boolean() &&
 									 args["preview"].get<bool>();
 				if (autoSnapshot && !preview && owner->GetProject()) {
@@ -229,31 +225,21 @@ OutfitStudioMcp::ProgressHandler OutfitStudioMcp::OnMainThread(Handler handler, 
 						snapshotName = snapshots->SaveAutomatic(*this, toolName);
 					}
 					catch (const std::exception& error) {
-						snapshotError = error.what();
 						wxLogWarning("MCP: no automatic snapshot before %s: %s", toolName, error.what());
 					}
 				}
 
-				if (SnapshotRequiredTools.count(toolName) && owner->GetProject() && snapshotName.empty()) {
-					std::string message = "Could not create the automatic snapshot before " + toolName;
-					if (!snapshotError.empty())
-						message += ": " + snapshotError;
-					message += ". No changes were made.";
-					*result = McpToolResult::Error(message);
+				try {
+					*result = handler(args);
 				}
-				else {
-					try {
-						*result = handler(args);
-					}
-					catch (const McpToolError& error) {
-						*result = McpToolResult::Error(error.what());
-					}
-					catch (const json::exception& error) {
-						*result = McpToolResult::Error(std::string("Invalid arguments: ") + error.what());
-					}
-					catch (const std::exception& error) {
-						*result = McpToolResult::Error(error.what());
-					}
+				catch (const McpToolError& error) {
+					*result = McpToolResult::Error(error.what());
+				}
+				catch (const json::exception& error) {
+					*result = McpToolResult::Error(std::string("Invalid arguments: ") + error.what());
+				}
+				catch (const std::exception& error) {
+					*result = McpToolResult::Error(error.what());
 				}
 
 				if (!snapshotName.empty() && result->data.is_object())

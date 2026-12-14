@@ -4,6 +4,7 @@ See the included LICENSE file
 */
 
 #include "OutfitStudioMcp.h"
+#include "McpSnapshots.h"
 #include "McpHelpers.h"
 #include "components/MeshAnalysis.h"
 #include "components/UndoHistory.h"
@@ -568,7 +569,28 @@ void AddTransferTools(OutfitStudioMcp& mcp) {
 			throw McpToolError("The analysis reports risks. Review riskReasons and set confirmRisks=true only if you accept them.");
 		if (plan.batches.empty())
 			throw McpToolError("The analysis contains no writable slider changes.");
-		return ApplyTransferPlan(mcp, plan);
+
+		std::string snapshotName;
+		try {
+			snapshotName = mcp.Snapshots().SaveAutomatic(mcp, "apply_slider_transfer");
+		}
+		catch (const std::exception& error) {
+			throw McpToolError("Could not create the automatic snapshot; no changes were made. " + std::string(error.what()));
+		}
+		if (snapshotName.empty())
+			throw McpToolError("Could not create the automatic snapshot; no changes were made.");
+
+		McpToolResult result;
+		try {
+			result = ApplyTransferPlan(mcp, plan);
+		}
+		catch (const std::exception& error) {
+			result = McpToolResult::Error(error.what());
+		}
+		if (!result.data.is_object())
+			result.data = json::object();
+		result.data["autoSnapshot"] = snapshotName;
+		return result;
 	};
 	mcp.AddTool(std::move(apply));
 }
