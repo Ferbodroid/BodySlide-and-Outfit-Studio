@@ -1,0 +1,73 @@
+name: MCP feature tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  BUILD_TYPE: RelWithDebInfo
+  CC: gcc
+  CXX: g++
+
+jobs:
+  mcp-tests:
+    name: Ubuntu MCP tests (FBX disabled)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: List Git LFS objects
+        run: git lfs ls-files --long | cut -d ' ' -f1 | sort > .lfs-objects
+
+      - name: Cache Git LFS objects
+        uses: actions/cache@v5
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-objects') }}
+
+      - name: Pull Git LFS objects
+        run: git lfs pull
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential \
+            cmake \
+            directx-headers-dev \
+            g++ \
+            gcc \
+            libbullet-dev \
+            libglew-dev \
+            libgl1-mesa-dev \
+            libglu1-mesa-dev \
+            libopenexr-dev \
+            libwxgtk3.2-dev \
+            ninja-build \
+            pkg-config \
+            catch2
+
+      - name: Configure
+        run: |
+          cmake -S . -B build/ubuntu-mcp \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+            -DBSOS_BUILD_TESTS=ON \
+            -DBSOS_ENABLE_FBXSDK=OFF
+
+      - name: Build Outfit Studio and tests
+        run: cmake --build build/ubuntu-mcp --target OutfitStudio BSOSTests --parallel
+
+      - name: Run MCP tests
+        run: ./build/ubuntu-mcp/BSOSTests "[MCP]"
+
+      - name: Verify application build
+        run: test -x build/ubuntu-mcp/OutfitStudio
