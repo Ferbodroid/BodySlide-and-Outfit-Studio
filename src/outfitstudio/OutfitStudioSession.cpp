@@ -6,6 +6,8 @@ See the included LICENSE file
 #include "OutfitStudioSession.h"
 #include "GLPanel.h"
 #include "OutfitStudioFrame.h"
+#include "AnimationPlayer.h"
+#include "PhysicsPreview.h"
 #include "PosePanel.h"
 #include "SegmentPartitionEditor.h"
 #include "ShapeTreeItems.h"
