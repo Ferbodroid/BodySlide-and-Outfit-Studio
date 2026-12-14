@@ -1470,7 +1470,14 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
     SliderTransferResult result;
     {
         wxBusyCursor busy;
-        ops.ApplySliderTransfer(plan, targets, overwrite->GetValue(), result);
+        try {
+            ops.ApplySliderTransfer(plan, targets, overwrite->GetValue(), result);
+        }
+        catch (const std::exception& error) {
+            result.failure = error.what();
+            if (result.writeAttempted)
+                result.refresh |= RefreshFlags::PendingChanges | RefreshFlags::SliderData | RefreshFlags::Meshes;
+        }
     }
     ApplyRefresh(result.refresh);
     UpdateUndoTools();

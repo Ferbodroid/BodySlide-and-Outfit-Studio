@@ -335,9 +335,11 @@ public:
 	OpResult GetSliderDeltas(nifly::NiShape* shape, const std::string& sliderName, std::vector<nifly::Vector3>& outDeltas);
 
     bool GetTransferGeometry(nifly::NiShape* shape, std::vector<nifly::Vector3>& points, nifly::MatTransform& toGlobal);
+    // Optional observer sees untransformed morphs during analysis, before scratch storage is reused.
+    using TransferObserver = std::function<void(nifly::NiShape*, const std::vector<nifly::Vector3>&)>;
     TransferStatus PlanSliderTransfer(nifly::NiShape* source, MeshAnalysis::TransferSource& geometry, const nifly::MatTransform& toGlobal,
         MeshAnalysis::TransferMode mode, const std::vector<SliderTransferTarget>& targets, bool replace, SliderTransferBatch& batch,
-        std::vector<TransferSkip>* skipped = nullptr);
+        std::vector<TransferSkip>* skipped = nullptr, const TransferObserver& observe = {});
     OpResult ValidateTransferWrites(const std::vector<SliderTransferBatch>& plan, const std::vector<SliderTransferTarget>& targets);
     void ApplySliderTransfer(const std::vector<SliderTransferBatch>& plan, const std::vector<SliderTransferTarget>& targets,
         bool replace, SliderTransferResult& result);
