@@ -10,6 +10,9 @@ See the included LICENSE file
 #include "project/ProjectOperations.h"
 #include "project/StudioSession.h"
 
+#include "components/TransferPreset.h"
+#include <filesystem>
+#include <fstream>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -261,13 +264,82 @@ TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args) {
 	json sliderReports = json::array();
 	json skippedTargets = json::array();
 
+	// The fingerprint covers the project instance, rest geometry/topology, transforms, slider morphs,
+	// target data ownership and all transfer options. Apply recomputes it before writing anything.
+	TransferFingerprint fingerprint;
+	fingerprint.AddUInt64(project.GetInstanceId());
+	fingerprint.AddString(plan.sourceName);
+	fingerprint.AddBool(plan.source == reference);
+	fingerprint.AddUInt64(static_cast<std::uint64_t>(fitMode));
+	fingerprint.AddUInt64(body.size());
+	fingerprint.AddUInt64(MeshAnalysis::TransferTopology(body.size(), surface));
+	fingerprint.AddVectors(body);
+	fingerprint.AddTransform(toGlobal);
+	fingerprint.AddUInt64(anchors.size());
+	for (int vertex : anchors)
+		fingerprint.AddUInt64(static_cast<std::uint64_t>(vertex));
+	fingerprint.AddString(hasAutoAnchors ? McpArgs::String(args, "autoAnchors") : (hasAnchors ? "explicit" : "viewport"));
+	fingerprint.AddString(modeName);
+	fingerprint.AddBool(allowScale);
+	fingerprint.AddBool(plan.replace);
+	fingerprint.AddUInt64(plan.targets.size());
+	for (const auto& target : plan.targets) {
+		const std::string name = target.shape->name.get();
+		fingerprint.AddString(name);
+		const auto folders = project.activeSet.GetShapeDataFolders(name);
+		fingerprint.AddUInt64(folders.size());
+		for (const auto& folder : folders)
+			fingerprint.AddString(folder);
+		fingerprint.AddUInt64(target.points.size());
+		std::vector<Triangle> triangles;
+		target.shape->GetTriangles(triangles);
+		fingerprint.AddUInt64(MeshAnalysis::TransferTopology(target.points.size(), triangles));
+		fingerprint.AddVectors(target.points);
+		fingerprint.AddTransform(target.toLocal);
+	}
+	fingerprint.AddUInt64(plan.sliders.size());
 	for (const auto& name : plan.sliders) {
+		size_t index = 0;
+		project.SliderIndexFromName(name, index);
+		fingerprint.AddString(name);
+		fingerprint.AddUInt64(index);
+		std::set<NiShape*> observed;
+		auto observe = [&](NiShape* shape, const std::vector<Vector3>& deltas) {
+			observed.insert(shape);
+			fingerprint.AddString(shape->name.get());
+			fingerprint.AddVectors(deltas);
+		};
 		SliderTransferBatch batch;
 		batch.name = name;
 		std::vector<TransferSkip> skipped;
-		const auto status = ops.PlanSliderTransfer(plan.source, geometry, toGlobal, fitMode, plan.targets, plan.replace, batch, &skipped);
+		const auto status = ops.PlanSliderTransfer(plan.source, geometry, toGlobal, fitMode, plan.targets, plan.replace, batch, &skipped, observe);
 		if (status == TransferStatus::ReadError)
 			throw McpToolError("Could not read source morph for slider '" + name + "'.");
+		// Stationary sliders, protected links and failed fits may skip target reads.
+		for (const auto& target : plan.targets) {
+			if (!observed.count(target.shape)) {
+				std::vector<Vector3> previous;
+				if (!ops.GetSliderDeltas(target.shape, name, previous).ok)
+					throw McpToolError("Could not fingerprint target morph for '" + name + "'.");
+				observe(target.shape, previous);
+			}
+			fingerprint.AddBool(project.SliderDataIsExternal(name, target.shape));
+			// Slider aliases are keyed by morph target, which can differ from the shape.
+			// A relink can change what will be localized without changing any deltas.
+			const std::string& shapeName = target.shape->name.get();
+			auto key = project.activeSet.ShapeToTarget(shapeName);
+			if (key.empty())
+				key = shapeName;
+			fingerprint.AddString(key);
+			auto& slider = project.activeSet[index];
+			const auto alias = slider.TargetDataName(key);
+			fingerprint.AddString(alias);
+			if (auto* file = slider.GetDataFile(alias)) {
+				fingerprint.AddString(file->fileName);
+				fingerprint.AddBool(file->bLocal);
+				fingerprint.AddBool(file->bInherited);
+			}
+		}
 		if (status == TransferStatus::Stationary) {
 			stationary.push_back(name);
 			continue;
@@ -363,72 +435,6 @@ TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args) {
 		riskReasons.push_back("replace existing target morphs is enabled");
 	plan.requiresRiskConfirmation = !riskReasons.empty();
 
-	// The fingerprint covers the project instance, rest geometry/topology, transforms, slider morphs,
-	// target data ownership and all transfer options. Apply recomputes it before writing anything.
-	TransferFingerprint fingerprint;
-	fingerprint.AddUInt64(project.GetInstanceId());
-	fingerprint.AddString(plan.sourceName);
-	fingerprint.AddBool(plan.source == reference);
-	fingerprint.AddUInt64(static_cast<std::uint64_t>(fitMode));
-	fingerprint.AddUInt64(body.size());
-	fingerprint.AddUInt64(MeshAnalysis::TransferTopology(body.size(), surface));
-	fingerprint.AddVectors(body);
-	fingerprint.AddTransform(toGlobal);
-	fingerprint.AddUInt64(anchors.size());
-	for (int vertex : anchors)
-		fingerprint.AddUInt64(static_cast<std::uint64_t>(vertex));
-	fingerprint.AddString(hasAutoAnchors ? McpArgs::String(args, "autoAnchors") : (hasAnchors ? "explicit" : "viewport"));
-	fingerprint.AddString(modeName);
-	fingerprint.AddBool(allowScale);
-	fingerprint.AddBool(plan.replace);
-	fingerprint.AddUInt64(plan.targets.size());
-	for (const auto& target : plan.targets) {
-		const std::string name = target.shape->name.get();
-		fingerprint.AddString(name);
-		const auto folders = project.activeSet.GetShapeDataFolders(name);
-		fingerprint.AddUInt64(folders.size());
-		for (const auto& folder : folders)
-			fingerprint.AddString(folder);
-		fingerprint.AddUInt64(target.points.size());
-		std::vector<Triangle> triangles;
-		target.shape->GetTriangles(triangles);
-		fingerprint.AddUInt64(MeshAnalysis::TransferTopology(target.points.size(), triangles));
-		fingerprint.AddVectors(target.points);
-		fingerprint.AddTransform(target.toLocal);
-	}
-	fingerprint.AddUInt64(plan.sliders.size());
-	for (const auto& name : plan.sliders) {
-		size_t index = 0;
-		project.SliderIndexFromName(name, index);
-		fingerprint.AddString(name);
-		fingerprint.AddUInt64(index);
-		std::vector<Vector3> deltas;
-		if (!ops.GetSliderDeltas(plan.source, name, deltas).ok)
-			throw McpToolError("Could not fingerprint source morph for slider '" + name + "'.");
-		fingerprint.AddVectors(deltas);
-		for (const auto& target : plan.targets) {
-			std::vector<Vector3> previous;
-			if (!ops.GetSliderDeltas(target.shape, name, previous).ok)
-				throw McpToolError("Could not fingerprint target morph for slider '" + name + "' on '" + target.shape->name.get() + "'.");
-			fingerprint.AddVectors(previous);
-			fingerprint.AddBool(project.SliderDataIsExternal(name, target.shape));
-			// Slider aliases are keyed by morph target, which can differ from the shape.
-			// A relink can change what will be localized without changing any deltas.
-			const std::string& shapeName = target.shape->name.get();
-			auto key = project.activeSet.ShapeToTarget(shapeName);
-			if (key.empty())
-				key = shapeName;
-			fingerprint.AddString(key);
-			auto& slider = project.activeSet[index];
-			const auto alias = slider.TargetDataName(key);
-			fingerprint.AddString(alias);
-			if (auto* file = slider.GetDataFile(alias)) {
-				fingerprint.AddString(file->fileName);
-				fingerprint.AddBool(file->bLocal);
-				fingerprint.AddBool(file->bInherited);
-			}
-		}
-	}
 	plan.fingerprint = fingerprint.ToString();
 
 	json targetList = json::array();
@@ -483,9 +489,97 @@ struct TransferStatusReport : SliderTransferResult {
 	}
 };
 
+std::string PresetPath(const json& args) {
+	const auto path = McpFilePath(McpArgs::String(args, "path"));
+	if (path.find('\0') != std::string::npos || std::filesystem::u8path(path).extension() != ".stanchors")
+		throw McpToolError("Use a .stanchors preset path.");
+	return path;
+}
+
+void AddTransferPresetTools(OutfitStudioMcp& mcp) {
+	McpTool save;
+	save.name = "save_slider_transfer_preset";
+	save.destructive = true;
+	save.description = "Save a Slider Transfer analysis setup in the GUI's .stanchors format. "
+		"Automatic or viewport anchors are resolved to source vertices. The file excludes receivers and approval.";
+	save.inputSchema = TransferInputSchema(false);
+	save.inputSchema["properties"]["path"] = McpProp("string", "Destination .stanchors file.");
+	save.inputSchema["properties"]["overwrite"] = McpProp("boolean", "Allow replacing an existing preset.");
+	save.inputSchema["required"].push_back("path");
+	save.handler = [&mcp, fields = save.inputSchema["properties"]](const json& args) {
+		McpArgs::CheckFields(args, fields);
+		const auto path = PresetPath(args);
+		const auto plan = BuildTransferPlan(mcp, args);
+		MeshAnalysis::TransferPreset preset;
+		preset.source = plan.sourceName;
+		preset.reference = plan.source == mcp.Project().GetBaseShape();
+		preset.mode = plan.report.at("effectiveMode") == "move" ? 0 :
+			(preset.reference && plan.report.at("effectiveMode") == "centroid" ? 2 : 1);
+		preset.replace = plan.replace;
+		preset.allowScale = plan.report.at("allowScale").get<bool>();
+		preset.sliders.insert(plan.sliders.begin(), plan.sliders.end());
+		preset.anchors = "ST1 " + std::to_string(MeshAnalysis::TransferTopology(plan.source->GetNumVertices(), ShapeTriangles(plan.source)));
+		for (const auto& vertex : plan.report.at("anchors"))
+			preset.anchors += " " + std::to_string(vertex.get<int>());
+		McpCheckOverwrite(path, args);
+		if (!MeshAnalysis::TransferPreset::Save(std::filesystem::u8path(path), preset.Encode()))
+			throw McpToolError("Could not save the transfer preset.");
+		McpToolResult result;
+		result.data = {{"path", path}, {"anchors", plan.report.at("anchors")}};
+		return result;
+	};
+	mcp.AddTool(std::move(save));
+
+	McpTool load;
+	load.name = "load_slider_transfer_preset";
+	load.readOnly = true;
+	load.description = "Check a GUI .stanchors preset against the project and analyze it for the specified receivers. "
+		"Returns arguments and a fresh analysis. ST1 also needs source and sliders. No edits or approval.";
+	load.inputSchema = McpSchema({
+		{"path", McpProp("string", "Existing .stanchors file.")},
+		{"targets", McpStringList("Receiving shapes.")},
+		{"source", McpProp("string", "Source for legacy ST1 files.")},
+		{"sliders", McpStringList("Position sliders for legacy ST1 or empty slider lists.")}
+	}, {"path", "targets"});
+	load.handler = [&mcp, fields = load.inputSchema["properties"]](const json& args) {
+		McpArgs::CheckFields(args, fields);
+		const auto path = std::filesystem::u8path(PresetPath(args));
+		if (!std::filesystem::is_regular_file(path) || std::filesystem::file_size(path) > 1024 * 1024)
+			throw McpToolError("Expected a preset file up to 1 MiB.");
+		std::ifstream in(path, std::ios::binary);
+		std::string data(1024 * 1024 + 1, '\0');
+		in.read(data.data(), static_cast<std::streamsize>(data.size()));
+		if (!in.eof() || in.bad())
+			throw McpToolError("Could not read the transfer preset.");
+		data.resize(static_cast<size_t>(in.gcount()));
+		auto preset = MeshAnalysis::TransferPreset::Decode(data);
+		if (!preset)
+			throw McpToolError("Invalid transfer preset.");
+		const bool legacy = preset->source.empty();
+		const auto source = legacy ? McpArgs::String(args, "source") : preset->source;
+		auto* shape = mcp.Shape(source);
+		if (!legacy && (preset->reference != (shape == mcp.Project().GetBaseShape()) || McpArgs::Has(args, "source")))
+			throw McpToolError("ST2 requires the saved source and reference role. Omit source.");
+		const auto anchors = MeshAnalysis::ReadAnchorPreset(preset->anchors, shape->GetNumVertices(), ShapeTriangles(shape));
+		if (anchors.empty())
+			throw McpToolError("Preset anchors do not match the source topology.");
+		if (!preset->sliders.empty() && McpArgs::Has(args, "sliders"))
+			throw McpToolError("This preset already specifies its sliders.");
+		json input = {{"source", source}, {"targets", args.at("targets")}, {"anchors", anchors},
+			{"sliders", preset->sliders.empty() ? json(McpArgs::Strings(args, "sliders")) : json(preset->sliders)},
+			{"mode", preset->mode == 0 ? "move" : preset->mode == 2 || !preset->reference ? "centroid" : "anchored"},
+			{"replace", preset->replace}, {"allowScale", preset->allowScale}};
+		McpToolResult result;
+		result.data = {{"arguments", input}, {"analysis", BuildTransferPlan(mcp, input).report}};
+		return result;
+	};
+	mcp.AddTool(std::move(load));
+}
+
 } // namespace
 
 void AddTransferTools(OutfitStudioMcp& mcp) {
+	AddTransferPresetTools(mcp);
 	McpTool analyze;
 	analyze.name = "analyze_slider_transfer";
 	analyze.description =
@@ -571,8 +665,16 @@ void AddTransferTools(OutfitStudioMcp& mcp) {
 						status.failure += " Could not verify the project. Restore autoSnapshot before saving.";
 				}
 			}
-			if (status.projectChanged)
+			if (status.projectChanged) {
 				mcp.Session().SetPendingChanges();
+				try {
+					mcp.Session().ApplyRefresh(status.refresh | RefreshFlags::Meshes | RefreshFlags::SliderData);
+					mcp.Session().UpdateUndoTools();
+				}
+				catch (const std::exception&) {
+					status.failure += " Refresh failed. Inspect the project before saving.";
+				}
+			}
 		}
 		auto result = status.Result(plan);
 		result.data["autoSnapshot"] = snapshotName;

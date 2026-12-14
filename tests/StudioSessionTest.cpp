@@ -996,3 +996,77 @@ TEST_CASE("Shared transfer checks every receiver before the first write", "[Stud
 	for (const auto& delta : after)
 		CHECK(delta.DistanceTo(Vector3(0, 0, 1)) < 0.001f);
 }
+
+TEST_CASE("MCP anchored transforms use committed live origins and stage one undo step", "[MCP][Anchors]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	json args = {{"shapes", {"Skirt"}}, {"operation", "move"}, {"axis", "x"}, {"value", 0.25}};
+	CHECK(mcp.CallTool("transform_anchored", args).isError);
+	auto set = mcp.CallTool("set_pivot_anchor_state", {
+		{"anchors", {{{"shape", "Body"}, {"vertex", 60}, {"radius", 0.1}}}},
+		{"individualOrigins", false}, {"normalOrientation", false}, {"gizmoXMirror", false}
+	});
+	REQUIRE_FALSE(set.isError);
+	CHECK(set.data.at("physicsActive") == false);
+	CHECK(set.data.at("editingActive") == false);
+	auto& state = f.session.pivotAnchorState;
+	state.physicsActive = true;
+	CHECK(mcp.CallTool("get_pivot_anchors", json::object()).data.at("physicsActive") == true);
+	CHECK(mcp.CallTool("transform_anchored", args).isError);
+	state.physicsActive = false;
+	CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+	SECTION("Shared move") {
+		auto moved = mcp.CallTool("transform_anchored", args);
+		REQUIRE_FALSE(moved.isError);
+		CHECK(moved.data.at("changedVertices") == 49);
+		auto* undo = f.session.editor.undoHistory.GetCurState();
+		REQUIRE(undo);
+		REQUIRE(undo->usss.size() == 1);
+		auto& step = undo->usss.front();
+		CHECK((step.pointEndState.at(0) - step.pointStartState.at(0)).DistanceTo(Vector3(0.25f, 0, 0)) < 0.0001f);
+	}
+	SECTION("Only the center vertex is inside the individual radius") {
+		state.individualOrigins = true;
+		auto moved = mcp.CallTool("transform_anchored", args);
+		REQUIRE_FALSE(moved.isError);
+		CHECK(moved.data.at("changedVertices") == 1);
+	}
+	SECTION("Rotation and uniform scaling keep the pivot fixed") {
+		args["operation"] = "rotate";
+		args["axis"] = "y";
+		args["value"] = 90;
+		REQUIRE_FALSE(mcp.CallTool("transform_anchored", args).isError);
+		args["operation"] = "scale";
+		args["axis"] = "uniform";
+		args["value"] = 2;
+		REQUIRE_FALSE(mcp.CallTool("transform_anchored", args).isError);
+		auto* undo = f.session.editor.undoHistory.GetCurState();
+		REQUIRE(undo);
+		auto& step = undo->usss.at(0);
+		const auto center = f.session.GetMesh("Body")->verts[60];
+		CHECK(std::fabs(step.pointEndState.at(0).DistanceTo(center) - 2 * step.pointStartState.at(0).DistanceTo(center)) < 0.0001f);
+	}
+}
+
+TEST_CASE("MCP transfer presets round trip without changing morphs or carrying approval", "[MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	const auto path = (f.folder.path / "setup.stanchors").string();
+	json args = {{"source", "Body"}, {"targets", {"Skirt"}}, {"sliders", {"Grow"}}, {"anchors", {60}},
+	             {"mode", "anchored"}, {"allowScale", true}, {"path", path}};
+	REQUIRE_FALSE(mcp.CallTool("save_slider_transfer_preset", args).isError);
+	CHECK(mcp.CallTool("save_slider_transfer_preset", args).isError);
+	auto loaded = mcp.CallTool("load_slider_transfer_preset", {{"path", path}, {"targets", {"Skirt"}}});
+	REQUIRE_FALSE(loaded.isError);
+	auto input = loaded.data.at("arguments");
+	CHECK(input.at("anchors") == json::array({60}));
+	CHECK(input.at("mode") == "anchored");
+	CHECK(input.at("allowScale") == true);
+	CHECK_FALSE(input.contains("confirm"));
+	CHECK_FALSE(mcp.CallTool("analyze_slider_transfer", input).isError);
+	CHECK(mcp.CallTool("apply_slider_transfer", input).isError);
+	CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+	CHECK(mcp.Snapshots().Names().empty());
+	args["path"] = (f.folder.path / "unrelated.txt").string();
+	CHECK(mcp.CallTool("save_slider_transfer_preset", args).isError);
+}
