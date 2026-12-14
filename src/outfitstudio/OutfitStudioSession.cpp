@@ -161,12 +161,15 @@ bool OutfitStudioSession::SetPivotAnchorState(const PivotAnchorState& state, std
 		event.SetInt(after ? 1 : 0);
 		frame.GetEventHandler()->ProcessEvent(event);
 	};
-	toggle(XRCID("editIndividualOrigins"), current.individualOrigins, state.individualOrigins);
-	toggle(XRCID("editNormalOrientation"), current.normalOrientation, state.normalOrientation);
-	toggle(XRCID("editShowOriginAxes"), current.showOriginAxes, state.showOriginAxes);
-	toggle(XRCID("editGizmoXMirror"), current.gizmoXMirror, state.gizmoXMirror);
-	if (current.markerTransparency != state.markerTransparency)
-		frame.glView->SetPivotMarkerTransparency(state.markerTransparency);
+	auto applySettings = [&](const PivotAnchorState& from, const PivotAnchorState& to) {
+		toggle(XRCID("editIndividualOrigins"), from.individualOrigins, to.individualOrigins);
+		toggle(XRCID("editNormalOrientation"), from.normalOrientation, to.normalOrientation);
+		toggle(XRCID("editShowOriginAxes"), from.showOriginAxes, to.showOriginAxes);
+		toggle(XRCID("editGizmoXMirror"), from.gizmoXMirror, to.gizmoXMirror);
+		if (from.markerTransparency != to.markerTransparency)
+			frame.glView->SetPivotMarkerTransparency(to.markerTransparency);
+	};
+	applySettings(current, state);
 
 	// A mode change can reset selection. Otherwise leave unchanged anchors alone,
 	// especially an empty set, since clearing it closes brush settings.
@@ -177,6 +180,8 @@ bool OutfitStudioSession::SetPivotAnchorState(const PivotAnchorState& state, std
 			}))
 		return true;
 	if (!frame.glView->SetPivotAnchors(state.anchors, state.selectedIndex)) {
+		applySettings(GetPivotAnchorState(), current);
+		frame.glView->SetPivotAnchors(current.anchors, current.selectedIndex);
 		outError = "The viewport rejected the anchor state. Check the project and try again.";
 		return false;
 	}

@@ -383,7 +383,7 @@ class TB_XForm : public TweakBrush {
         GizmoFrame frame;
     };
     std::vector<Region> regions;
-    void PrepareRegions();
+    int FindRegion(const nifly::Vector3& model) const;
     std::vector<TweakBrushInfluenceOrigin> influenceOrigins;
     bool useInfluenceOrigins = false;
     GizmoFrame activeFrame;
@@ -414,6 +414,8 @@ public:
         ClearInfluenceOrigins();
         setMirror(false);
     }
+    void PrepareRegions(bool fromRight);
+    nifly::Vector3 TransformIndividualPoint(const nifly::Vector3& model, const nifly::Matrix4& transform) const;
     bool ConfigureIndividualOrigins(const std::vector<TweakBrushInfluenceOrigin>& origins, int selected);
     void SetMirrorPlaneX(float x) { mirrorPlaneX = x; }
     void SetInfluenceOrigins(const std::vector<TweakBrushInfluenceOrigin>& origins) {

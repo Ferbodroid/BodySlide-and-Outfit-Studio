@@ -1181,7 +1181,33 @@ void TB_XForm::GetWorkingPlane(Vector3& outPlaneNormal, float& outPlaneDist) {
 	outPlaneDist = pick.origin.dot(pick.normal);
 }
 
-void TB_XForm::PrepareRegions() {
+int TB_XForm::FindRegion(const Vector3& model) const {
+    int owner = -1;
+    // Resolve ties in origin order.
+    float best = std::numeric_limits<float>::infinity();
+    for (size_t k = 0; k < regions.size(); ++k) {
+        const float distance = model.DistanceTo(regions[k].center);
+        if (distance <= regions[k].radius && distance < best) {
+            owner = static_cast<int>(k);
+            best = distance;
+        }
+    }
+    return owner;
+}
+
+Vector3 TB_XForm::TransformIndividualPoint(const Vector3& model, const Matrix4& transform) const {
+    const int owner = FindRegion(model);
+    if (owner < 0)
+        return model;
+    const auto& region = regions[owner];
+    return TransformOriginPoint(model, region.center, region.frame, transform,
+                                aligned, region.mirrored, bMirror, mirrorPlaneX, mirrorFromRight);
+}
+
+void TB_XForm::PrepareRegions(bool fromRight) {
+    regions.clear();
+    if (mirrorFromPick)
+        mirrorFromRight = fromRight;
     // Resolve handedness once per origin. A reflected copy is useful when
     // only one side has anchors; explicit opposite anchors own their radii.
     bool hasLeft = false, hasRight = false;
@@ -1217,12 +1243,10 @@ void TB_XForm::strokeInit(const std::vector<Mesh*>& refMeshes, TweakPickInfo& pi
 
 	TweakBrush::strokeInit(refMeshes, pickInfo, usp);
 
-    regions.clear();
-    if (useInfluenceOrigins) {
-        if (mirrorFromPick)
-            mirrorFromRight = pick.origin.x >= mirrorPlaneX;
-        PrepareRegions();
-    }
+    if (useInfluenceOrigins)
+        PrepareRegions(pick.origin.x >= mirrorPlaneX);
+    else
+        regions.clear();
 
 	const int nMesh = refMeshes.size();
 	for (int mi = 0; mi < nMesh; ++mi) {
@@ -1239,15 +1263,7 @@ void TB_XForm::strokeInit(const std::vector<Mesh*>& refMeshes, TweakPickInfo& pi
             if (!useInfluenceOrigins)
                 continue;
             const Vector3 model = m->TransformPosMeshToModel(m->verts[i]);
-            // Resolve ties in origin order and keep ownership for the whole stroke.
-            float best = std::numeric_limits<float>::infinity();
-            for (size_t k = 0; k < regions.size(); ++k) {
-                const float distance = model.DistanceTo(regions[k].center);
-                if (distance <= regions[k].radius && distance < best) {
-                    meshCache->cachedPoints[i] = static_cast<int>(k);
-                    best = distance;
-                }
-            }
+            meshCache->cachedPoints[i] = FindRegion(model);
         }
     }
 }
