@@ -1,4 +1,6 @@
 #include "components/PoseData.h"
+#include "components/TransferPreset.h"
+#include <fstream>
 #include "components/RefTemplates.h"
 #include "mcp/OutfitStudioMcp.h"
 #include "mcp/McpSnapshots.h"
@@ -12,6 +14,7 @@
 #include "utils/MainThreadDispatcher.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <httplib.h>
 #include <future>
 
@@ -237,10 +240,38 @@ public:
 	}
 	void FillVertexColors() override {}
 
-	void ApplyUndoState(UndoStateProject*, bool, bool = true) override {}
+	void ApplyUndoState(UndoStateProject* step, bool undo, bool = true) override {
+		REQUIRE(step);
+		REQUIRE(step->undoType == UndoType::VertexPosition);
+		for (auto& change : step->usss) {
+			auto* mesh = GetMesh(change.shapeName);
+			REQUIRE(mesh);
+			for (const auto& [vertex, point] : (undo ? change.pointStartState : change.pointEndState))
+				mesh->verts[vertex] = point;
+			if (step->sliderName.empty()) {
+				auto* shape = project.GetWorkNif()->FindBlockByName<NiShape>(change.shapeName);
+				REQUIRE(shape);
+				project.UpdateShapeFromMesh(shape, mesh);
+			}
+		}
+		if (!step->sliderName.empty())
+			ProjectOperations(project, editor).ApplyShapeEdits(*step, undo);
+	}
 	void ActiveShapesUpdated(UndoStateProject*, bool = false) override {}
-	bool UndoStroke() override { return false; }
-	bool RedoStroke() override { return false; }
+	bool UndoStroke() override {
+		auto* step = editor.undoHistory.GetCurState();
+		if (!step)
+			return false;
+		ApplyUndoState(step, true);
+		return editor.undoHistory.BackStepHistory();
+	}
+	bool RedoStroke() override {
+		if (!editor.undoHistory.CanRedo())
+			return false;
+		editor.undoHistory.ForwardStepHistory();
+		ApplyUndoState(editor.undoHistory.GetCurState(), false);
+		return true;
+	}
 	void UpdateUndoTools() override {}
 	void RestoreEditSnapshot(const EditSnapshot& snapshot) override {
 		editor.undoHistory.ClearHistory();
@@ -756,7 +787,16 @@ TEST_CASE("Transfer failures retain recovery data and report actual writes", "[M
 		CHECK(failed.data.at("completed") == false);
 		CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
 	}
-	SECTION("A target protected between planning and the first write is a tool error") {
+	SECTION("Target changes during capture invalidate approval with or without replacement") {
+		const bool replace = GENERATE(false, true);
+		if (replace) {
+			args["replace"] = true;
+			args["confirmRisks"] = true;
+			auto replacement = mcp.CallTool("analyze_slider_transfer", {{"source", "Body"}, {"targets", {"Skirt"}},
+				{"sliders", {"Grow"}}, {"anchors", {60}}, {"replace", true}});
+			REQUIRE_FALSE(replacement.isError);
+			args["planFingerprint"] = replacement.data.at("planFingerprint");
+		}
 		// Inject an intervening edit while the checkpoint reads mesh masks.
 		auto* skirt = mcp.Shape("Skirt");
 		f.session.host.onMeshRead = [&] {
@@ -769,6 +809,9 @@ TEST_CASE("Transfer failures retain recovery data and report actual writes", "[M
 		CHECK(failed.data.at("partial") == false);
 		CHECK(failed.data.at("completed") == false);
 		CHECK(failed.data.at("appliedTargets") == 0);
+		std::vector<Vector3> current;
+		REQUIRE(mcp.Ops().GetSliderDeltas(skirt, "Grow", current).ok);
+		CHECK(current.at(0).DistanceTo(Vector3(0, 0, 0.25f)) < 0.0001f);
 		CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
 		REQUIRE_FALSE(mcp.CallTool("snapshot_restore", {{"name", failed.data.at("autoSnapshot")}}).isError);
 	}
@@ -1015,10 +1058,40 @@ TEST_CASE("MCP anchored transforms use committed live origins and stage one undo
 	CHECK(mcp.CallTool("transform_anchored", args).isError);
 	state.physicsActive = false;
 	CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+	auto* skirt = mcp.Shape("Skirt");
+	auto firstVertex = [&]() {
+		std::vector<Vector3> verts;
+		REQUIRE(f.session.project.GetWorkNif()->GetVertsForShape(skirt, verts));
+		return verts.at(0);
+	};
+	const auto before = firstVertex();
+	SECTION("Slider edits round trip through project morph data") {
+		f.session.editor.bEditSlider = true;
+		f.session.editor.activeSlider = "Grow";
+		f.session.SetSliderValue(std::string("Grow"), 50);
+		REQUIRE_FALSE(mcp.CallTool("transform_anchored", args).isError);
+		auto read = [&]() {
+			std::vector<Vector3> deltas;
+			REQUIRE(mcp.Ops().GetSliderDeltas(skirt, "Grow", deltas).ok);
+			return deltas.at(0);
+		};
+		CHECK(read().DistanceTo(Vector3(-5, 0, 0)) < 0.0001f);
+		REQUIRE(f.session.UndoStroke());
+		CHECK(read().IsZero(true));
+		REQUIRE(f.session.RedoStroke());
+		CHECK(read().DistanceTo(Vector3(-5, 0, 0)) < 0.0001f);
+		CHECK(firstVertex().DistanceTo(before) < 0.0001f);
+	}
 	SECTION("Shared move") {
 		auto moved = mcp.CallTool("transform_anchored", args);
 		REQUIRE_FALSE(moved.isError);
 		CHECK(moved.data.at("changedVertices") == 49);
+		const auto after = firstVertex();
+		CHECK((after - before).DistanceTo(Vector3(-2.5f, 0, 0)) < 0.0001f);
+		REQUIRE(f.session.UndoStroke());
+		CHECK(firstVertex().DistanceTo(before) < 0.0001f);
+		REQUIRE(f.session.RedoStroke());
+		CHECK(firstVertex().DistanceTo(after) < 0.0001f);
 		auto* undo = f.session.editor.undoHistory.GetCurState();
 		REQUIRE(undo);
 		REQUIRE(undo->usss.size() == 1);
@@ -1031,11 +1104,38 @@ TEST_CASE("MCP anchored transforms use committed live origins and stage one undo
 		REQUIRE_FALSE(moved.isError);
 		CHECK(moved.data.at("changedVertices") == 1);
 	}
+	SECTION("Overlapping individual radii assign each vertex once") {
+		state.individualOrigins = true;
+		state.anchors[0].radius = 2.0f;
+		auto second = state.anchors.front();
+		second.vertexIndex = 61;
+		state.anchors.push_back(second);
+		REQUIRE_FALSE(mcp.CallTool("transform_anchored", args).isError);
+		CHECK((firstVertex() - before).DistanceTo(Vector3(-2.5f, 0, 0)) < 0.0001f);
+	}
+	SECTION("Normal-aligned mirrored movement is symmetric") {
+		state.normalOrientation = true;
+		state.gizmoXMirror = true;
+		REQUIRE_FALSE(mcp.CallTool("transform_anchored", args).isError);
+		auto* undo = f.session.editor.undoHistory.GetCurState();
+		REQUIRE(undo);
+		const auto& step = undo->usss.at(0);
+		const auto left = step.pointEndState.at(0) - step.pointStartState.at(0);
+		const auto right = step.pointEndState.at(6) - step.pointStartState.at(6);
+		CHECK(std::fabs(left.x) > 0.2f);
+		CHECK(std::fabs(left.x + right.x) < 0.0001f);
+	}
 	SECTION("Rotation and uniform scaling keep the pivot fixed") {
 		args["operation"] = "rotate";
 		args["axis"] = "y";
 		args["value"] = 90;
 		REQUIRE_FALSE(mcp.CallTool("transform_anchored", args).isError);
+		const auto rotated = firstVertex();
+		CHECK(rotated.DistanceTo(before) > 1.0f);
+		REQUIRE(f.session.UndoStroke());
+		CHECK(firstVertex().DistanceTo(before) < 0.0001f);
+		REQUIRE(f.session.RedoStroke());
+		CHECK(firstVertex().DistanceTo(rotated) < 0.0001f);
 		args["operation"] = "scale";
 		args["axis"] = "uniform";
 		args["value"] = 2;
@@ -1069,4 +1169,53 @@ TEST_CASE("MCP transfer presets round trip without changing morphs or carrying a
 	CHECK(mcp.Snapshots().Names().empty());
 	args["path"] = (f.folder.path / "unrelated.txt").string();
 	CHECK(mcp.CallTool("save_slider_transfer_preset", args).isError);
+}
+
+TEST_CASE("Transfer presets can be saved and inspected independently of receivers", "[MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	auto path = f.folder.path / "anchors.STANCHORS";
+	json args = {{"source", "Body"}, {"anchors", {60}}, {"path", path.string()}};
+	REQUIRE_FALSE(mcp.CallTool("save_slider_transfer_preset", args).isError);
+	auto read = mcp.CallTool("load_slider_transfer_preset", {{"path", path.string()}});
+	REQUIRE_FALSE(read.isError);
+	CHECK(read.data.at("analysis").is_null());
+	CHECK(read.data.at("arguments").at("sliders").empty());
+	CHECK_FALSE(read.data.at("arguments").contains("targets"));
+	args["overwrite"] = true;
+	args["sliders"] = {"Grow"};
+	REQUIRE_FALSE(mcp.CallTool("save_slider_transfer_preset", args).isError);
+	auto* body = mcp.Shape("Body");
+	std::vector<Triangle> triangles;
+	body->GetTriangles(triangles);
+	const auto legacy = "ST1 " + std::to_string(MeshAnalysis::TransferTopology(body->GetNumVertices(), triangles)) + " 60";
+	SECTION("Legacy anchors require the source and accept explicit sliders") {
+		REQUIRE(MeshAnalysis::TransferPreset::Save(path, legacy));
+		CHECK(mcp.CallTool("load_slider_transfer_preset", {{"path", path.string()}}).isError);
+		auto loaded = mcp.CallTool("load_slider_transfer_preset", {
+			{"path", path.string()}, {"source", "Body"}, {"sliders", {"Grow"}}, {"targets", {"Skirt"}}
+		});
+		REQUIRE_FALSE(loaded.isError);
+		CHECK(loaded.data.at("analysis").at("plannedSliders") == 1);
+		CHECK(mcp.CallTool("load_slider_transfer_preset", {{"path", path.string()}, {"source", "Skirt"}}).isError);
+	}
+	SECTION("Unavailable sliders are reported without losing valid sliders") {
+		MeshAnalysis::TransferPreset preset;
+		preset.source = "Body";
+		preset.reference = true;
+		preset.anchors = legacy;
+		preset.sliders = {"Grow", "Missing"};
+		REQUIRE(MeshAnalysis::TransferPreset::Save(path, preset.Encode()));
+		auto loaded = mcp.CallTool("load_slider_transfer_preset", {{"path", path.string()}, {"targets", {"Skirt"}}});
+		REQUIRE_FALSE(loaded.isError);
+		CHECK(loaded.data.at("unavailableSliders") == json::array({"Missing"}));
+		CHECK(loaded.data.at("arguments").at("sliders") == json::array({"Grow"}));
+		CHECK(loaded.data.at("analysis").at("plannedSliders") == 1);
+	}
+	SECTION("Malformed files are rejected") {
+		std::ofstream(path, std::ios::binary) << "ST2 {";
+		CHECK(mcp.CallTool("load_slider_transfer_preset", {{"path", path.string()}}).isError);
+	}
+	CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+	CHECK(mcp.Snapshots().Names().empty());
 }

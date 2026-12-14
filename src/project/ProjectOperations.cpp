@@ -510,7 +510,7 @@ bool ProjectOperations::CalculateSliderTransfer(const SliderTransferBatch& batch
 
 TransferStatus ProjectOperations::PlanSliderTransfer(NiShape* source, MeshAnalysis::TransferSource& geometry, const MatTransform& toGlobal,
     MeshAnalysis::TransferMode mode, const std::vector<SliderTransferTarget>& targets, bool replace, SliderTransferBatch& batch,
-    std::vector<TransferSkip>* skipped, const TransferObserver& observe) {
+    std::vector<TransferSkip>* skipped) {
     if (skipped)
         skipped->clear();
     batch.targets.clear();
@@ -519,8 +519,6 @@ TransferStatus ProjectOperations::PlanSliderTransfer(NiShape* source, MeshAnalys
     std::vector<Vector3> delta;
     if (!GetSliderDeltas(source, batch.name, delta).ok)
         return TransferStatus::ReadError;
-    if (observe)
-        observe(source, delta);
     for (auto& d : delta)
         d = toGlobal.ApplyTransformToDiff(d);
     if (std::all_of(delta.begin(), delta.end(), [](const Vector3& d) { return d.IsZero(true); }))
@@ -533,13 +531,10 @@ TransferStatus ProjectOperations::PlanSliderTransfer(NiShape* source, MeshAnalys
     for (size_t j = 0; j < targets.size(); ++j) {
         SliderTransferBatch::Match match{j, 0, {}};
         TransferSkip skip{j, TransferSkip::Reason::NoChange, {}};
-        previous.clear();
         if (CalculateSliderTransfer(batch, targets[j], replace, match, nullptr, &previous, skipped ? &skip : nullptr))
             batch.targets.push_back(std::move(match));
         else if (skipped)
             skipped->push_back(std::move(skip));
-        if (observe && !previous.empty())
-            observe(targets[j].shape, previous);
     }
     return TransferStatus::Ready;
 }

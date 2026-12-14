@@ -181,8 +181,9 @@ bool OutfitStudioSession::SetPivotAnchorState(const PivotAnchorState& state, std
 		return true;
 	if (!frame.glView->SetPivotAnchors(state.anchors, state.selectedIndex)) {
 		applySettings(GetPivotAnchorState(), current);
-		frame.glView->SetPivotAnchors(current.anchors, current.selectedIndex);
-		outError = "The viewport rejected the anchor state. Check the project and try again.";
+		outError = frame.glView->SetPivotAnchors(current.anchors, current.selectedIndex)
+			? "The viewport rejected the anchor state. Check the project and try again."
+			: "The viewport rejected the anchor state and could not restore the previous anchors. Inspect the viewport.";
 		return false;
 	}
 	return true;
