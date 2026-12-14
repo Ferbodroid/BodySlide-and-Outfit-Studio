@@ -77,6 +77,7 @@ public:
     void CancelPivotAnchorCapture();
     bool IsPivotAnchorCaptureActive() const { return pivotAnchorCaptureActive; }
     bool UsesIndividualOrigins() const { return individualOrigins; }
+    bool IsEditingPivotAnchor() const { return isSelectingPivotAnchor || isAdjustingPivotAnchorRadius; }
     bool HasPivotAnchors() const { return !attachedPivotAnchors.empty(); }
     size_t GetOriginCount() const { return attachedPivotAnchors.size(); }
     int GetSelectedOrigin() const { return selectedPivotAnchorIndex; }

@@ -24,4 +24,6 @@ struct PivotAnchorState {
 	float markerTransparency = 0.5f;
 	// Read-only: true while the user is picking anchors in the viewport.
 	bool captureActive = false;
+	bool editingActive = false;
+	bool physicsActive = false;
 };

@@ -14,6 +14,7 @@ See the included LICENSE file
 #include "render/ViewState.h"
 #include "ui/outfitstudio/ArchiveBrowser.h"
 
+#include <algorithm>
 #include <cmath>
 #include <set>
 
@@ -77,7 +78,10 @@ MainThreadDispatcher& OutfitStudioSession::Dispatcher() {
 }
 
 std::string OutfitStudioSession::GetBusyReason() {
-	return frame.GetBusyReason();
+	auto reason = frame.GetBusyReason();
+	if (reason.empty() && modal.Active())
+		return "A modal dialog is open.";
+	return reason;
 }
 
 PivotAnchorState OutfitStudioSession::GetPivotAnchorState() {
@@ -87,6 +91,8 @@ PivotAnchorState OutfitStudioSession::GetPivotAnchorState() {
 
 	state.anchors = frame.glView->GetPivotAnchors();
 	state.selectedIndex = frame.glView->GetSelectedOrigin();
+	state.editingActive = frame.glView->IsEditingPivotAnchor();
+	state.physicsActive = frame.physicsPreview && frame.physicsPreview->IsPumping();
 	state.individualOrigins = frame.glView->UsesIndividualOrigins();
 	state.normalOrientation = frame.glView->IsNormalOrientation();
 	state.showOriginAxes = frame.glView->ShowsOriginAxes();
@@ -101,8 +107,8 @@ bool OutfitStudioSession::SetPivotAnchorState(const PivotAnchorState& state, std
 		outError = "The viewport isn't available.";
 		return false;
 	}
-	if (frame.glView->IsPivotAnchorCaptureActive() || state.captureActive) {
-		outError = "Finish or cancel viewport anchor picking before changing anchors.";
+	if (frame.glView->IsPivotAnchorCaptureActive() || frame.glView->IsEditingPivotAnchor() || state.captureActive) {
+		outError = "Finish or cancel viewport anchor editing before changing anchors.";
 		return false;
 	}
 	if ((frame.animation && frame.animation->IsPlaying())
@@ -146,13 +152,30 @@ bool OutfitStudioSession::SetPivotAnchorState(const PivotAnchorState& state, std
 		}
 	}
 
-	// Set the mode before restoring anchors: changing Individual Origins resets the selected anchor.
-	if (frame.glView->UsesIndividualOrigins() != state.individualOrigins)
-		frame.glView->SetIndividualOrigins(state.individualOrigins);
-	frame.glView->SetNormalOrientation(state.normalOrientation);
-	frame.glView->SetShowOriginAxes(state.showOriginAxes);
-	frame.glView->SetGizmoXMirror(state.gizmoXMirror);
-	frame.glView->SetPivotMarkerTransparency(state.markerTransparency);
+	// Reuse the window handlers to keep menu and toolbar checkmarks synchronized.
+	const auto current = GetPivotAnchorState();
+	auto toggle = [this](int id, bool before, bool after) {
+		if (before == after)
+			return;
+		wxCommandEvent event(wxEVT_MENU, id);
+		event.SetInt(after ? 1 : 0);
+		frame.GetEventHandler()->ProcessEvent(event);
+	};
+	toggle(XRCID("editIndividualOrigins"), current.individualOrigins, state.individualOrigins);
+	toggle(XRCID("editNormalOrientation"), current.normalOrientation, state.normalOrientation);
+	toggle(XRCID("editShowOriginAxes"), current.showOriginAxes, state.showOriginAxes);
+	toggle(XRCID("editGizmoXMirror"), current.gizmoXMirror, state.gizmoXMirror);
+	if (current.markerTransparency != state.markerTransparency)
+		frame.glView->SetPivotMarkerTransparency(state.markerTransparency);
+
+	// A mode change can reset selection. Otherwise leave unchanged anchors alone,
+	// especially an empty set, since clearing it closes brush settings.
+	if (frame.glView->GetSelectedOrigin() == state.selectedIndex &&
+		std::equal(current.anchors.begin(), current.anchors.end(), state.anchors.begin(), state.anchors.end(),
+			[](const PivotAnchorInfo& a, const PivotAnchorInfo& b) {
+				return a.shapeName == b.shapeName && a.vertexIndex == b.vertexIndex && a.radius == b.radius;
+			}))
+		return true;
 	if (!frame.glView->SetPivotAnchors(state.anchors, state.selectedIndex)) {
 		outError = "The viewport rejected the anchor state. Check the project and try again.";
 		return false;

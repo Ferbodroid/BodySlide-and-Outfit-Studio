@@ -1,6 +1,7 @@
 #include "components/PoseData.h"
 #include "components/RefTemplates.h"
 #include "mcp/OutfitStudioMcp.h"
+#include "outfitstudio/OutfitStudioSession.h"
 #include "project/AutomationRunner.h"
 #include "project/OutfitProject.h"
 #include "project/ProjectOperations.h"
@@ -248,7 +249,7 @@ public:
 
 	PivotAnchorState GetPivotAnchorState() override { return pivotAnchorState; }
 	bool SetPivotAnchorState(const PivotAnchorState& state, std::string& outError) override {
-		if (state.captureActive) {
+		if (state.captureActive || state.editingActive || state.physicsActive) {
 			outError = "Anchor capture is read-only.";
 			return false;
 		}
@@ -390,6 +391,22 @@ TEST_CASE("MCP reads and sets anchored gizmo state", "[StudioSession][MCP][Ancho
 	CHECK(partial.data["individualOrigins"] == true);
 	CHECK(partial.data["normalOrientation"] == true);
 	CHECK(partial.data["markerTransparency"] == 0.5f);
+
+	CHECK(partial.data["showOriginAxes"] == true);
+	CHECK(partial.data["gizmoXMirror"] == true);
+	CHECK(partial.data["anchors"] == set.data["anchors"]);
+	for (const auto& invalid : std::vector<json>{
+			{{"selected", 1}}, {{"selected", 4294967296ULL}}, {{"markerTransparency", 1.00000001}},
+			{{"anchors", {{{"shape", "Body"}, {"vertex", 4294967296ULL}}}}},
+			{{"anchors", {{{"shape", "Body"}, {"vertex", 60}, {"radius", -1}}}}},
+			{{"anchors", {{{"shape", "Body"}, {"vertex", 60}, {"radius", 1000.000001}}}}},
+			{{"anchors", {{{"shape", "Body"}, {"vertex", 60}, {"raduis", 1}}}}}})
+		CHECK(mcp.CallTool("set_pivot_anchor_state", invalid).isError);
+	CHECK(mcp.CallTool("get_pivot_anchors", json::object()).data == partial.data);
+	auto shared = mcp.CallTool("set_pivot_anchor_state", {{"individualOrigins", false}});
+	REQUIRE_FALSE(shared.isError);
+	CHECK(shared.data["selected"] == 0);
+	CHECK(shared.data["individualOrigins"] == false);
 
 	f.session.pivotAnchorState.captureActive = true;
 	CHECK(mcp.CallTool("set_pivot_anchor_state", {{"markerTransparency", 0.75}}).isError);
@@ -589,4 +606,16 @@ TEST_CASE("MCP requires risk approval when replacing target morphs", "[StudioSes
 	CHECK(std::all_of(restored.begin(), restored.end(), [](const Vector3& v) {
 		return v.DistanceTo(Vector3(0.0f, 0.0f, 0.5f)) < 0.001f;
 	}));
+}
+
+TEST_CASE("Native modal dialogs block the session until the last dialog closes", "[MCP][StudioSession]") {
+	StudioModalTracker tracker;
+	CHECK_FALSE(tracker.Active());
+	REQUIRE(wxModalDialogHook::CallEnter(nullptr) == wxID_NONE);
+	CHECK(tracker.Active());
+	REQUIRE(wxModalDialogHook::CallEnter(nullptr) == wxID_NONE);
+	wxModalDialogHook::CallExit(nullptr);
+	CHECK(tracker.Active());
+	wxModalDialogHook::CallExit(nullptr);
+	CHECK_FALSE(tracker.Active());
 }

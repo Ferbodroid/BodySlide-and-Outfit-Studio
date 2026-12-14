@@ -82,7 +82,16 @@ void AddPivotAnchorTools(OutfitStudioMcp& mcp) {
 		{"gizmoXMirror", McpProp("boolean", "Mirror gizmo transforms across the model X plane")},
 		{"markerTransparency", McpProp("number", "Anchor marker transparency from 0 (opaque) to 1 (transparent)")}
 	});
-	set.handler = [session](const json& args) {
+	set.inputSchema["additionalProperties"] = false;
+	set.inputSchema["minProperties"] = 1;
+	auto& properties = set.inputSchema["properties"];
+	properties["markerTransparency"].update({{"minimum", 0}, {"maximum", 1}});
+	properties["selected"]["minimum"] = -1;
+	auto& fields = properties["anchors"]["items"]["properties"];
+	fields["vertex"]["minimum"] = 0;
+	fields["radius"].update({{"minimum", 0}, {"maximum", 1000}});
+	set.handler = [session, properties](const json& args) {
+		McpArgs::CheckFields(args, properties);
 		if (args.empty())
 			throw McpToolError("Give anchors or at least one setting to change.");
 
@@ -95,13 +104,17 @@ void AddPivotAnchorTools(OutfitStudioMcp& mcp) {
 				if (!item.is_object() || !item.contains("shape") || !item["shape"].is_string()
 					|| !item.contains("vertex") || !item["vertex"].is_number_integer())
 					McpArgs::Wrong("anchors", "an array of objects with shape and vertex");
+				McpArgs::CheckFields(item, properties["anchors"]["items"]["properties"]);
 				PivotAnchorInfo anchor;
 				anchor.shapeName = item["shape"].get<std::string>();
-				anchor.vertexIndex = item["vertex"].get<int>();
+				anchor.vertexIndex = McpArgs::Index(item["vertex"], "vertex");
 				if (item.contains("radius")) {
 					if (!item["radius"].is_number())
 						McpArgs::Wrong("anchors", "anchor objects with a numeric radius");
-					anchor.radius = item["radius"].get<float>();
+					const double radius = item["radius"].get<double>();
+					if (!(radius >= 0 && radius <= 1000))
+						McpArgs::Wrong("radius", "between 0 and 1000");
+					anchor.radius = static_cast<float>(radius);
 				}
 				state.anchors.push_back(std::move(anchor));
 			}
@@ -109,7 +122,7 @@ void AddPivotAnchorTools(OutfitStudioMcp& mcp) {
 				state.selectedIndex = -1;
 		}
 		if (McpArgs::Has(args, "selected"))
-			state.selectedIndex = McpArgs::Int(args, "selected", state.selectedIndex);
+			state.selectedIndex = McpArgs::Index(args["selected"], "selected", -1);
 		if (McpArgs::Has(args, "individualOrigins"))
 			state.individualOrigins = McpArgs::Bool(args, "individualOrigins", state.individualOrigins);
 		if (McpArgs::Has(args, "normalOrientation"))
@@ -118,8 +131,12 @@ void AddPivotAnchorTools(OutfitStudioMcp& mcp) {
 			state.showOriginAxes = McpArgs::Bool(args, "showOriginAxes", state.showOriginAxes);
 		if (McpArgs::Has(args, "gizmoXMirror"))
 			state.gizmoXMirror = McpArgs::Bool(args, "gizmoXMirror", state.gizmoXMirror);
-		if (McpArgs::Has(args, "markerTransparency"))
-			state.markerTransparency = McpArgs::Float(args, "markerTransparency", state.markerTransparency);
+		if (McpArgs::Has(args, "markerTransparency")) {
+			const double transparency = McpArgs::Number(args, "markerTransparency");
+			if (!(transparency >= 0 && transparency <= 1))
+				McpArgs::Wrong("markerTransparency", "between 0 and 1");
+			state.markerTransparency = static_cast<float>(transparency);
+		}
 
 		std::string error;
 		if (!session->SetPivotAnchorState(state, error))
