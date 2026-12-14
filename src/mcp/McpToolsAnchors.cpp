@@ -48,9 +48,9 @@ McpToolResult TransformAnchored(OutfitStudioMcp& mcp, const json& args) {
 	if (state.captureActive || state.editingActive || state.physicsActive || state.anchors.empty())
 		throw McpToolError("Commit pivot anchors and finish editing or physics preview first.");
 	mcp.CheckPositionEdit();
+	if (args.contains("shapes") && (!args["shapes"].is_array() || args["shapes"].empty()))
+		throw McpToolError("Give a nonempty shapes array or omit it to use the selection.");
 	const auto shapes = mcp.Shapes(args, "shapes", McpArgs::Bool(args, "allowReference", false));
-	if (shapes.empty())
-		throw McpToolError("Give or select shapes to transform.");
 	const auto op = McpArgs::String(args, "operation");
 	const auto axis = McpArgs::String(args, "axis");
 	const float value = static_cast<float>(McpArgs::Number(args, "value"));
@@ -173,8 +173,9 @@ void AddPivotAnchorTools(OutfitStudioMcp& mcp) {
 		"Sets committed pivot anchors directly by shape name and vertex index, without mouse picking. "
 		"An empty anchors array clears them. Each anchor can include a radius (default 0). "
 		"Optional settings change Individual Origins, normal-aligned axes, local origin axes visibility, "
-		"gizmo X Mirror and marker transparency. Omitted settings stay unchanged. Individual Origins needs "
-		"a positive radius on at least one anchor before a transform can start. Refuses while viewport anchor "
+		"gizmo X Mirror and marker transparency. Replacing anchors clears selection unless selected is supplied. "
+		"Other omitted settings stay unchanged. Individual Origins needs a positive radius on at least one "
+		"anchor before a transform can start. Refuses while viewport anchor "
 		"picking, animation playback or physics preview pumping is active. selected is the zero-based anchor "
 		"index, or -1 for none.";
 	const json anchorSchema = {
@@ -182,7 +183,7 @@ void AddPivotAnchorTools(OutfitStudioMcp& mcp) {
 		{"properties", {
 			{"shape", McpProp("string", "Exact shape name in the open project")},
 			{"vertex", McpProp("integer", "Zero-based vertex index on that shape")},
-			{"radius", McpProp("number", "Influence radius in NIF units, from 0 to 1000; default 0")}
+			{"radius", McpProp("number", "Influence radius in viewport model units (1 = 10 NIF units), from 0 to 1000; default 0")}
 		}},
 		{"required", {"shape", "vertex"}},
 		{"additionalProperties", false}
@@ -268,13 +269,14 @@ void AddPivotAnchorTools(OutfitStudioMcp& mcp) {
 		"Axes and move distances use viewport model space (1 unit = 10 NIF units), rotation uses degrees and scale uses factors. "
 		"Uses the active slider in edit mode. One undo step.";
 	transform.inputSchema = McpSchema({
-		{"shapes", McpStringList("Receiving shapes. Defaults to selection.")},
+		{"shapes", McpStringList("Nonempty receiver list. Omit to use the current selection.")},
 		{"operation", {{"type", "string"}, {"enum", {"move", "rotate", "scale"}}}},
 		{"axis", {{"type", "string"}, {"enum", {"x", "y", "z", "uniform"}}}},
 		{"value", McpProp("number", "Distance, angle or scale factor. Uniform is scale only.")},
 		{"fromRight", McpProp("boolean", "Mirror from positive model X by default. A selected off-plane individual origin takes precedence.")},
 		{"allowReference", McpProp("boolean", "Explicitly allow changing the reference shape.")}
 	}, {"operation", "axis", "value"});
+	transform.inputSchema["properties"]["shapes"]["minItems"] = 1;
 	transform.handler = [&mcp, fields = transform.inputSchema["properties"]](const json& args) {
 		McpArgs::CheckFields(args, fields);
 		return TransformAnchored(mcp, args);

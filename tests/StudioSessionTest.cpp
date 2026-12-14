@@ -460,6 +460,10 @@ TEST_CASE("MCP reads and sets anchored gizmo state", "[StudioSession][MCP][Ancho
 	REQUIRE_FALSE(shared.isError);
 	CHECK(shared.data["selected"] == 0);
 	CHECK(shared.data["individualOrigins"] == false);
+	auto replaced = mcp.CallTool("set_pivot_anchor_state", {{"anchors", set.data.at("anchors")}});
+	REQUIRE_FALSE(replaced.isError);
+	CHECK(replaced.data.at("selected") == -1);
+	CHECK(replaced.data.at("normalOrientation") == true);
 
 	f.session.pivotAnchorState.captureActive = true;
 	CHECK(mcp.CallTool("set_pivot_anchor_state", {{"markerTransparency", 0.75}}).isError);
@@ -1082,6 +1086,16 @@ TEST_CASE("MCP anchored transforms use committed live origins and stage one undo
 		CHECK(read().DistanceTo(Vector3(-5, 0, 0)) < 0.0001f);
 		CHECK(firstVertex().DistanceTo(before) < 0.0001f);
 	}
+	SECTION("Only omitted receivers use the selection") {
+		f.session.selectedShapes = {"Skirt"};
+		args["shapes"] = json::array();
+		CHECK(mcp.CallTool("transform_anchored", args).isError);
+		CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+		CHECK(firstVertex().DistanceTo(before) < 0.0001f);
+		args.erase("shapes");
+		REQUIRE_FALSE(mcp.CallTool("transform_anchored", args).isError);
+		CHECK((firstVertex() - before).DistanceTo(Vector3(-2.5f, 0, 0)) < 0.0001f);
+	}
 	SECTION("Shared move") {
 		auto moved = mcp.CallTool("transform_anchored", args);
 		REQUIRE_FALSE(moved.isError);
@@ -1218,4 +1232,94 @@ TEST_CASE("Transfer presets can be saved and inspected independently of receiver
 	}
 	CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
 	CHECK(mcp.Snapshots().Names().empty());
+}
+
+TEST_CASE("Anchored scaling uses one model pivot across different mesh transforms", "[MCP][Anchors]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	auto& project = f.session.project;
+	REQUIRE(project.ImportNIF(WriteGridNif(f.folder.path, "Trim.nif", "Trim", 4, 1), false) == 0);
+	f.session.host.BuildMeshes();
+	auto* skirt = f.session.GetMesh("Skirt");
+	auto* trim = f.session.GetMesh("Trim");
+	auto* body = f.session.GetMesh("Body");
+	REQUIRE(skirt);
+	REQUIRE(trim);
+	REQUIRE(body);
+	trim->SetXformMeshToModel(nifly::MatTransform{Vector3(2, -1, 3), nifly::Matrix3(0,-1,0, 1,0,0, 0,0,1), 2.0f});
+	const auto pivot = body->TransformPosMeshToModel(body->verts[60]);
+	auto first = [](Mesh* mesh) { return mesh->TransformPosMeshToModel(mesh->verts[0]); };
+	const auto a = first(skirt);
+	const auto b = first(trim);
+	const auto set = mcp.CallTool("set_pivot_anchor_state", {
+		{"anchors", {{{"shape", "Body"}, {"vertex", 60}}}}, {"individualOrigins", false},
+		{"normalOrientation", false}, {"gizmoXMirror", false}
+	});
+	REQUIRE_FALSE(set.isError);
+	const auto applied = mcp.CallTool("transform_anchored", {
+		{"shapes", {"Skirt", "Trim"}}, {"operation", "scale"}, {"axis", "uniform"}, {"value", 1.5}
+	});
+	REQUIRE_FALSE(applied.isError);
+	auto check = [&](float factor) {
+		CHECK(first(skirt).DistanceTo(pivot + (a - pivot) * factor) < 0.0001f);
+		CHECK(first(trim).DistanceTo(pivot + (b - pivot) * factor) < 0.0001f);
+	};
+	check(1.5f);
+	REQUIRE(f.session.UndoStroke());
+	check(1.0f);
+	REQUIRE(f.session.RedoStroke());
+	check(1.5f);
+}
+
+TEST_CASE("A stopped transfer keeps the first receiver undoable and the second protected", "[MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	auto& project = f.session.project;
+	REQUIRE(project.ImportNIF(WriteGridNif(f.folder.path, "Trim.nif", "Trim", 4, 1), false) == 0);
+	f.session.host.BuildMeshes();
+	auto ops = mcp.Ops();
+	auto* source = mcp.Shape("Body");
+	std::vector<Vector3> body;
+	nifly::MatTransform toGlobal;
+	REQUIRE(ops.GetTransferGeometry(source, body, toGlobal));
+	std::vector<Triangle> surface;
+	source->GetTriangles(surface);
+	MeshAnalysis::TransferSource geometry(body, surface, {60}, false, false);
+	std::vector<SliderTransferTarget> targets(2);
+	targets[0].shape = mcp.Shape("Skirt");
+	targets[1].shape = mcp.Shape("Trim");
+	for (auto& target : targets) {
+		nifly::MatTransform transform;
+		REQUIRE(ops.GetTransferGeometry(target.shape, target.points, transform));
+		target.toLocal = transform.InverseTransform();
+		target.groups.assign(target.points.size(), 0);
+	}
+	SliderTransferBatch batch;
+	batch.name = "Grow";
+	REQUIRE(ops.PlanSliderTransfer(source, geometry, toGlobal, MeshAnalysis::TransferMode::Move, targets, false, batch) == TransferStatus::Ready);
+	REQUIRE(batch.targets.size() == 2);
+	// The second receiver gained a morph after planning. Recalculation must stop there.
+	project.SetSliderFromDiff("Grow", targets[1].shape, {{0, Vector3(0, 0, 0.25f)}});
+	SliderTransferResult result;
+	ops.ApplySliderTransfer({batch}, targets, false, result);
+	REQUIRE_FALSE(result.failure.empty());
+	CHECK(result.appliedTargets == 1);
+	CHECK(result.appliedSliders == 1);
+	CHECK(result.projectChanged);
+	auto* step = f.session.editor.undoHistory.GetCurState();
+	REQUIRE(step);
+	REQUIRE(step->usss.size() == 1);
+	CHECK(step->usss.front().shapeName == "Skirt");
+	auto check = [&](float z) {
+		std::vector<Vector3> data;
+		REQUIRE(ops.GetSliderDeltas(targets[0].shape, "Grow", data).ok);
+		CHECK(data.at(0).DistanceTo(Vector3(0, 0, z)) < 0.0001f);
+		REQUIRE(ops.GetSliderDeltas(targets[1].shape, "Grow", data).ok);
+		CHECK(data.at(0).DistanceTo(Vector3(0, 0, 0.25f)) < 0.0001f);
+	};
+	check(1.0f);
+	REQUIRE(f.session.UndoStroke());
+	check(0.0f);
+	REQUIRE(f.session.RedoStroke());
+	check(1.0f);
 }

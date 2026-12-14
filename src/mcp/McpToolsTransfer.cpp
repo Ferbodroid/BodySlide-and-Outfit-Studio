@@ -121,6 +121,100 @@ json TransferInputSchema(bool apply) {
 	return schema;
 }
 
+std::vector<int> ResolveTransferAnchors(IStudioSession& session, const json& args, const std::string& sourceName,
+                                        const std::vector<Vector3>& body, const std::vector<Vector3>& allTargetPoints) {
+	std::vector<int> anchors;
+	const bool hasAnchors = McpArgs::Has(args, "anchors");
+	const bool hasAutoAnchors = McpArgs::Has(args, "autoAnchors");
+	if (hasAnchors && hasAutoAnchors)
+		throw McpToolError("Use anchors or autoAnchors, not both.");
+	if (hasAnchors) {
+		if (!args["anchors"].is_array())
+			McpArgs::Wrong("anchors", "an array of vertex indices");
+		for (const auto& item : args["anchors"])
+			anchors.push_back(McpArgs::Index(item, "anchors"));
+	}
+	else if (hasAutoAnchors) {
+		const std::string automatic = McpArgs::String(args, "autoAnchors");
+		if (automatic != "one" && automatic != "pair")
+			throw McpToolError("autoAnchors must be 'one' or 'pair'.");
+		anchors = MeshAnalysis::DetectTransferAnchors(body, allTargetPoints, automatic == "pair");
+		if (anchors.empty()) {
+			if (automatic == "pair")
+				throw McpToolError("Could not detect a left/right anchor pair across X = 0. Try autoAnchors='one' or pass explicit anchors.");
+			throw McpToolError("Could not detect a source anchor from the target geometry. Pass an explicit anchors value.");
+		}
+	}
+	else {
+		const PivotAnchorState state = session.GetPivotAnchorState();
+		if (state.captureActive)
+			throw McpToolError("Finish or cancel viewport anchor picking before analyzing a transfer.");
+		if (state.anchors.empty())
+			throw McpToolError("Give anchors or set one or two committed viewport anchors on the source shape.");
+		for (const auto& anchor : state.anchors) {
+			if (anchor.shapeName != sourceName)
+				throw McpToolError("All committed viewport anchors must belong to the selected source shape. Pass anchors explicitly or reset the viewport anchors.");
+			anchors.push_back(anchor.vertexIndex);
+		}
+	}
+
+	if (anchors.empty() || anchors.size() > 2)
+		throw McpToolError("Slider Transfer needs exactly one or two source anchors.");
+	return anchors;
+}
+
+void FingerprintReceiversAndSliders(TransferFingerprint& fingerprint, OutfitProject& project,
+                                    ProjectOperations& ops, const TransferPlan& plan) {
+	fingerprint.AddUInt64(plan.targets.size());
+	for (const auto& target : plan.targets) {
+		const std::string name = target.shape->name.get();
+		fingerprint.AddString(name);
+		const auto folders = project.activeSet.GetShapeDataFolders(name);
+		fingerprint.AddUInt64(folders.size());
+		for (const auto& folder : folders)
+			fingerprint.AddString(folder);
+		fingerprint.AddUInt64(target.points.size());
+		std::vector<Triangle> triangles;
+		target.shape->GetTriangles(triangles);
+		fingerprint.AddUInt64(MeshAnalysis::TransferTopology(target.points.size(), triangles));
+		fingerprint.AddVectors(target.points);
+		fingerprint.AddTransform(target.toLocal);
+	}
+	fingerprint.AddUInt64(plan.sliders.size());
+	for (const auto& name : plan.sliders) {
+		size_t index = 0;
+		project.SliderIndexFromName(name, index);
+		fingerprint.AddString(name);
+		fingerprint.AddUInt64(index);
+		std::vector<Vector3> deltas;
+		auto hashMorph = [&](NiShape* shape) {
+			if (!ops.GetSliderDeltas(shape, name, deltas).ok)
+				throw McpToolError("Could not fingerprint morph for slider '" + name + "'.");
+			fingerprint.AddVectors(deltas);
+		};
+		hashMorph(plan.source);
+		for (const auto& target : plan.targets) {
+			hashMorph(target.shape);
+			fingerprint.AddBool(project.SliderDataIsExternal(name, target.shape));
+			// Slider aliases are keyed by morph target, which can differ from the shape.
+			// A relink can change what will be localized without changing any deltas.
+			const std::string& shapeName = target.shape->name.get();
+			auto key = project.activeSet.ShapeToTarget(shapeName);
+			if (key.empty())
+				key = shapeName;
+			fingerprint.AddString(key);
+			auto& slider = project.activeSet[index];
+			const auto alias = slider.TargetDataName(key);
+			fingerprint.AddString(alias);
+			if (auto* file = slider.GetDataFile(alias)) {
+				fingerprint.AddString(file->fileName);
+				fingerprint.AddBool(file->bLocal);
+				fingerprint.AddBool(file->bInherited);
+			}
+		}
+	}
+}
+
 enum class TransferPurpose { Analyze, Verify, Preset };
 
 TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args, TransferPurpose purpose = TransferPurpose::Analyze) {
@@ -179,43 +273,7 @@ TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args, TransferP
 	if (surface.empty())
 		throw McpToolError("The source shape has no surface triangles.");
 
-	std::vector<int> anchors;
-	const bool hasAnchors = McpArgs::Has(args, "anchors");
-	const bool hasAutoAnchors = McpArgs::Has(args, "autoAnchors");
-	if (hasAnchors && hasAutoAnchors)
-		throw McpToolError("Use anchors or autoAnchors, not both.");
-	if (hasAnchors) {
-		if (!args["anchors"].is_array())
-			McpArgs::Wrong("anchors", "an array of vertex indices");
-		for (const auto& item : args["anchors"])
-			anchors.push_back(McpArgs::Index(item, "anchors"));
-	}
-	else if (hasAutoAnchors) {
-		const std::string automatic = McpArgs::String(args, "autoAnchors");
-		if (automatic != "one" && automatic != "pair")
-			throw McpToolError("autoAnchors must be 'one' or 'pair'.");
-		anchors = MeshAnalysis::DetectTransferAnchors(body, allTargetPoints, automatic == "pair");
-		if (anchors.empty()) {
-			if (automatic == "pair")
-				throw McpToolError("Could not detect a left/right anchor pair across X = 0. Try autoAnchors='one' or pass explicit anchors.");
-			throw McpToolError("Could not detect a source anchor from the target geometry. Pass an explicit anchors value.");
-		}
-	}
-	else {
-		const PivotAnchorState state = session.GetPivotAnchorState();
-		if (state.captureActive)
-			throw McpToolError("Finish or cancel viewport anchor picking before analyzing a transfer.");
-		if (state.anchors.empty())
-			throw McpToolError("Give anchors or set one or two committed viewport anchors on the source shape.");
-		for (const auto& anchor : state.anchors) {
-			if (anchor.shapeName != plan.sourceName)
-				throw McpToolError("All committed viewport anchors must belong to the selected source shape. Pass anchors explicitly or reset the viewport anchors.");
-			anchors.push_back(anchor.vertexIndex);
-		}
-	}
-
-	if (anchors.empty() || anchors.size() > 2)
-		throw McpToolError("Slider Transfer needs exactly one or two source anchors.");
+	const auto anchors = ResolveTransferAnchors(session, args, plan.sourceName, body, allTargetPoints);
 	std::set<int> uniqueAnchors;
 	std::vector<Vector3> pivots;
 	for (int vertex : anchors) {
@@ -282,58 +340,11 @@ TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args, TransferP
 	fingerprint.AddUInt64(anchors.size());
 	for (int vertex : anchors)
 		fingerprint.AddUInt64(static_cast<std::uint64_t>(vertex));
-	fingerprint.AddString(hasAutoAnchors ? McpArgs::String(args, "autoAnchors") : (hasAnchors ? "explicit" : "viewport"));
+	fingerprint.AddString(McpArgs::String(args, "autoAnchors", McpArgs::Has(args, "anchors") ? "explicit" : "viewport"));
 	fingerprint.AddString(modeName);
 	fingerprint.AddBool(allowScale);
 	fingerprint.AddBool(plan.replace);
-	fingerprint.AddUInt64(plan.targets.size());
-	for (const auto& target : plan.targets) {
-		const std::string name = target.shape->name.get();
-		fingerprint.AddString(name);
-		const auto folders = project.activeSet.GetShapeDataFolders(name);
-		fingerprint.AddUInt64(folders.size());
-		for (const auto& folder : folders)
-			fingerprint.AddString(folder);
-		fingerprint.AddUInt64(target.points.size());
-		std::vector<Triangle> triangles;
-		target.shape->GetTriangles(triangles);
-		fingerprint.AddUInt64(MeshAnalysis::TransferTopology(target.points.size(), triangles));
-		fingerprint.AddVectors(target.points);
-		fingerprint.AddTransform(target.toLocal);
-	}
-	fingerprint.AddUInt64(plan.sliders.size());
-	for (const auto& name : plan.sliders) {
-		size_t index = 0;
-		project.SliderIndexFromName(name, index);
-		fingerprint.AddString(name);
-		fingerprint.AddUInt64(index);
-		std::vector<Vector3> deltas;
-		auto hashMorph = [&](NiShape* shape) {
-			if (!ops.GetSliderDeltas(shape, name, deltas).ok)
-				throw McpToolError("Could not fingerprint morph for slider '" + name + "'.");
-			fingerprint.AddVectors(deltas);
-		};
-		hashMorph(plan.source);
-		for (const auto& target : plan.targets) {
-			hashMorph(target.shape);
-			fingerprint.AddBool(project.SliderDataIsExternal(name, target.shape));
-			// Slider aliases are keyed by morph target, which can differ from the shape.
-			// A relink can change what will be localized without changing any deltas.
-			const std::string& shapeName = target.shape->name.get();
-			auto key = project.activeSet.ShapeToTarget(shapeName);
-			if (key.empty())
-				key = shapeName;
-			fingerprint.AddString(key);
-			auto& slider = project.activeSet[index];
-			const auto alias = slider.TargetDataName(key);
-			fingerprint.AddString(alias);
-			if (auto* file = slider.GetDataFile(alias)) {
-				fingerprint.AddString(file->fileName);
-				fingerprint.AddBool(file->bLocal);
-				fingerprint.AddBool(file->bInherited);
-			}
-		}
-	}
+	FingerprintReceiversAndSliders(fingerprint, project, ops, plan);
 	plan.fingerprint = fingerprint.ToString();
 	if (purpose == TransferPurpose::Verify)
 		return plan;
