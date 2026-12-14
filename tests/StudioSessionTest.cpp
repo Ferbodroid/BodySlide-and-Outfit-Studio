@@ -562,7 +562,7 @@ TEST_CASE("MCP requires risk approval when replacing target morphs", "[StudioSes
 	args["confirm"] = true;
 	McpToolResult denied = mcp.CallTool("apply_slider_transfer", args);
 	CHECK(denied.isError);
-	CHECK_FALSE(denied.data.is_object() && denied.data.contains("autoSnapshot"));
+	CHECK_FALSE((denied.data.is_object() && denied.data.contains("autoSnapshot")));
 
 	args["confirmRisks"] = true;
 	McpToolResult applied = mcp.CallTool("apply_slider_transfer", args);
