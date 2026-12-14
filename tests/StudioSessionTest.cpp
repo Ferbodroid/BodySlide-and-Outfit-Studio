@@ -12,6 +12,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <filesystem>
+#include <cmath>
+#include <set>
 #include <map>
 #include <memory>
 #include <random>
@@ -112,6 +114,7 @@ public:
 	std::vector<std::string> selectedShapes;
 	bool pendingChanges = false;
 	int progressDepth = 0;
+	PivotAnchorState pivotAnchorState;
 
 	TestSession() { host.project = &project; }
 
@@ -241,6 +244,35 @@ public:
 	bool FrameBone(const std::string&, float = 0.1f) override { return false; }
 	bool IsOverlayShown(ViewOverlay) override { return false; }
 	void ShowOverlay(ViewOverlay, bool) override {}
+
+	PivotAnchorState GetPivotAnchorState() override { return pivotAnchorState; }
+	bool SetPivotAnchorState(const PivotAnchorState& state, std::string& outError) override {
+		if (state.captureActive) {
+			outError = "Anchor capture is read-only.";
+			return false;
+		}
+		if (state.selectedIndex < -1 || state.selectedIndex >= static_cast<int>(state.anchors.size())
+			|| (state.anchors.empty() && state.selectedIndex != -1)) {
+			outError = "Selected anchor is out of range.";
+			return false;
+		}
+		std::set<std::pair<std::string, int>> seen;
+		for (const auto& anchor : state.anchors) {
+			Mesh* mesh = GetMesh(anchor.shapeName);
+			if (!mesh || anchor.vertexIndex < 0 || anchor.vertexIndex >= mesh->nVerts
+				|| !std::isfinite(anchor.radius) || anchor.radius < 0.0f || anchor.radius > 1000.0f
+				|| !seen.emplace(anchor.shapeName, anchor.vertexIndex).second) {
+				outError = "Invalid pivot anchor.";
+				return false;
+			}
+		}
+		if (!std::isfinite(state.markerTransparency) || state.markerTransparency < 0.0f || state.markerTransparency > 1.0f) {
+			outError = "Invalid marker transparency.";
+			return false;
+		}
+		pivotAnchorState = state;
+		return true;
+	}
 };
 
 // A session with a body grid as the reference, with a "Grow" slider, and a skirt grid above it
@@ -316,4 +348,48 @@ TEST_CASE("MCP tools run on a session without a window", "[StudioSession]") {
 	CHECK(f.HasShape("Skirt"));
 	CHECK_FALSE(f.HasShape("Dress"));
 	CHECK(f.session.GetMesh("Skirt"));
+}
+
+
+TEST_CASE("MCP reads and sets anchored gizmo state", "[StudioSession][MCP][Anchors]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+
+	McpToolResult initial = mcp.CallTool("get_pivot_anchors", json::object());
+	REQUIRE_FALSE(initial.isError);
+	CHECK(initial.data["anchors"].empty());
+	CHECK(initial.data["captureActive"] == false);
+	CHECK(initial.data["markerTransparency"] == 0.5f);
+
+	McpToolResult set = mcp.CallTool("set_pivot_anchor_state", {
+		{"anchors", json::array({json{{"shape", "Body"}, {"vertex", 60}, {"radius", 0.75}}})},
+		{"selected", 0},
+		{"individualOrigins", true},
+		{"normalOrientation", true},
+		{"showOriginAxes", true},
+		{"gizmoXMirror", true},
+		{"markerTransparency", 0.25}
+	});
+	REQUIRE_FALSE(set.isError);
+	CHECK(set.data["anchors"].size() == 1);
+	CHECK(set.data["anchors"][0]["shape"] == "Body");
+	CHECK(set.data["anchors"][0]["vertex"] == 60);
+	CHECK(set.data["anchors"][0]["radius"] == 0.75f);
+	CHECK(set.data["selected"] == 0);
+	CHECK(set.data["individualOrigins"] == true);
+	CHECK(set.data["normalOrientation"] == true);
+	CHECK(set.data["showOriginAxes"] == true);
+	CHECK(set.data["gizmoXMirror"] == true);
+	CHECK(set.data["markerTransparency"] == 0.25f);
+
+	McpToolResult invalid = mcp.CallTool("set_pivot_anchor_state", {
+		{"anchors", json::array({json{{"shape", "Body"}, {"vertex", 999999}}})}
+	});
+	CHECK(invalid.isError);
+	CHECK(mcp.CallTool("get_pivot_anchors", json::object()).data["anchors"].size() == 1);
+
+	McpToolResult clear = mcp.CallTool("set_pivot_anchor_state", {{"anchors", json::array()}});
+	REQUIRE_FALSE(clear.isError);
+	CHECK(clear.data["anchors"].empty());
+	CHECK(clear.data["selected"] == -1);
 }

@@ -12,6 +12,9 @@ See the included LICENSE file
 #include "render/ViewState.h"
 #include "ui/outfitstudio/ArchiveBrowser.h"
 
+#include <cmath>
+#include <set>
+
 using namespace nifly;
 
 namespace {
@@ -73,6 +76,80 @@ MainThreadDispatcher& OutfitStudioSession::Dispatcher() {
 
 std::string OutfitStudioSession::GetBusyReason() {
 	return frame.GetBusyReason();
+}
+
+PivotAnchorState OutfitStudioSession::GetPivotAnchorState() {
+	PivotAnchorState state;
+	if (!frame.glView)
+		return state;
+
+	state.anchors = frame.glView->GetPivotAnchors();
+	state.selectedIndex = frame.glView->GetSelectedOrigin();
+	state.individualOrigins = frame.glView->UsesIndividualOrigins();
+	state.normalOrientation = frame.glView->IsNormalOrientation();
+	state.showOriginAxes = frame.glView->ShowsOriginAxes();
+	state.gizmoXMirror = frame.glView->IsGizmoXMirror();
+	state.markerTransparency = frame.glView->GetPivotMarkerTransparency();
+	state.captureActive = frame.glView->IsPivotAnchorCaptureActive();
+	return state;
+}
+
+bool OutfitStudioSession::SetPivotAnchorState(const PivotAnchorState& state, std::string& outError) {
+	if (!frame.glView) {
+		outError = "The viewport isn't available.";
+		return false;
+	}
+	if (frame.glView->IsPivotAnchorCaptureActive() || state.captureActive) {
+		outError = "Finish or cancel viewport anchor picking before changing anchors.";
+		return false;
+	}
+	if (!frame.project || !frame.project->GetWorkNif()) {
+		outError = "No project is loaded.";
+		return false;
+	}
+	if (!std::isfinite(state.markerTransparency) || state.markerTransparency < 0.0f || state.markerTransparency > 1.0f) {
+		outError = "Marker transparency must be between 0 and 1.";
+		return false;
+	}
+	if (state.selectedIndex < -1 || state.selectedIndex >= static_cast<int>(state.anchors.size())
+		|| (state.anchors.empty() && state.selectedIndex != -1)) {
+		outError = "The selected anchor index is out of range.";
+		return false;
+	}
+
+	std::set<std::pair<std::string, int>> seen;
+	for (const auto& anchor : state.anchors) {
+		NiShape* shape = frame.project->GetWorkNif()->FindBlockByName<NiShape>(anchor.shapeName);
+		Mesh* mesh = frame.glView->GetMesh(anchor.shapeName);
+		if (!shape || !mesh) {
+			outError = "There is no loaded shape '" + anchor.shapeName + "'.";
+			return false;
+		}
+		if (anchor.vertexIndex < 0 || anchor.vertexIndex >= mesh->nVerts) {
+			outError = "Vertex " + std::to_string(anchor.vertexIndex) + " doesn't exist on '" + anchor.shapeName + "'.";
+			return false;
+		}
+		if (!std::isfinite(anchor.radius) || anchor.radius < 0.0f || anchor.radius > 1000.0f) {
+			outError = "Anchor radius must be between 0 and 1000.";
+			return false;
+		}
+		if (!seen.emplace(anchor.shapeName, anchor.vertexIndex).second) {
+			outError = "The same shape vertex can't be used as an anchor twice.";
+			return false;
+		}
+	}
+
+	// Set the mode before the anchors: changing Individual Origins resets the selected anchor.
+	frame.glView->SetIndividualOrigins(state.individualOrigins);
+	frame.glView->SetNormalOrientation(state.normalOrientation);
+	frame.glView->SetShowOriginAxes(state.showOriginAxes);
+	frame.glView->SetGizmoXMirror(state.gizmoXMirror);
+	frame.glView->SetPivotMarkerTransparency(state.markerTransparency);
+	if (!frame.glView->SetPivotAnchors(state.anchors, state.selectedIndex)) {
+		outError = "The viewport rejected the anchor state. Check the project and try again.";
+		return false;
+	}
+	return true;
 }
 
 bool OutfitStudioSession::InProgress() {

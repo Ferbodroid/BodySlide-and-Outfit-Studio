@@ -97,6 +97,7 @@ OutfitStudioMcp::OutfitStudioMcp(IStudioSession& inSession)
 	AddProjectTools(*this);
 	AddAutomationTools(*this);
 	AddViewTools(*this);
+	AddPivotAnchorTools(*this);
 	AddSliderTools(*this);
 	AddConversionTools(*this);
 	AddEditTools(*this);

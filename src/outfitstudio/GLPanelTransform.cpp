@@ -19,6 +19,7 @@ See the included LICENSE file
 #include <sstream>
 #include <algorithm>
 #include <limits>
+#include <set>
 
 using namespace nifly;
 
@@ -671,13 +672,13 @@ void wxGLPanel::UpdateTransformCenter() {
 		xformCenter = gls.GetActiveCenter();
 }
 
-bool wxGLPanel::ResolvePivotAnchorCenter(const std::vector<PivotAnchor>& anchors, Vector3& center) {
+bool wxGLPanel::ResolvePivotAnchorCenter(const std::vector<PivotAnchorInfo>& anchors, Vector3& center) {
     std::vector<MeshVertexAnchorRef> resolvedAnchors;
     resolvedAnchors.reserve(anchors.size());
 
     // Keep all markers available for editing when no radius has been set yet.
     const bool activeOnly = individualOrigins && std::any_of(anchors.begin(), anchors.end(),
-        [](const PivotAnchor& anchor) { return anchor.radius > EPSILON; });
+        [](const PivotAnchorInfo& anchor) { return anchor.radius > EPSILON; });
     for (const auto& anchor : anchors)
         if (!activeOnly || anchor.radius > EPSILON)
             resolvedAnchors.push_back({gls.GetMesh(anchor.shapeName), anchor.vertexIndex});
@@ -800,6 +801,39 @@ void wxGLPanel::UpdateAttachedPivot() {
     gls.RenderOneFrame();
 }
 
+bool wxGLPanel::SetPivotAnchors(const std::vector<PivotAnchorInfo>& anchors, int selectedIndex) {
+    if (pivotAnchorCaptureActive || !os
+        || (os->animation && os->animation->IsPlaying())
+        || (os->physicsPreview && os->physicsPreview->IsPumping())
+        || selectedIndex < -1 || selectedIndex >= static_cast<int>(anchors.size()))
+        return false;
+
+    std::set<std::pair<std::string, int>> seen;
+    for (const auto& anchor : anchors) {
+        Mesh* mesh = gls.GetMesh(anchor.shapeName);
+        if (!mesh || anchor.vertexIndex < 0 || anchor.vertexIndex >= mesh->nVerts
+            || !std::isfinite(anchor.radius) || anchor.radius < 0.0f || anchor.radius > 1000.0f
+            || !seen.emplace(anchor.shapeName, anchor.vertexIndex).second)
+            return false;
+    }
+
+    if (anchors.empty()) {
+        ClearPivotAnchors();
+        return selectedIndex == -1;
+    }
+
+    attachedPivotAnchors = anchors;
+    pendingPivotAnchors.clear();
+    isCapturingPivotAnchor = false;
+    isSelectingPivotAnchor = false;
+    isAdjustingPivotAnchorRadius = false;
+    selectedPivotAnchorIndex = selectedIndex;
+    pivotSelectionBeforeCapture = selectedIndex;
+    UpdateAttachedPivot();
+    os->UpdatePivotAnchorTools(false, true);
+    return true;
+}
+
 void wxGLPanel::SetIndividualOrigins(bool enabled) {
     individualOrigins = enabled;
     os->UpdatePivotAnchorTools(pivotAnchorCaptureActive, !pivotAnchorCaptureActive && HasPivotAnchors());
@@ -845,7 +879,7 @@ bool wxGLPanel::StartPivotAnchorInteraction(const wxPoint& screenPos) {
     Vector3 bestNormal(0.0f, 0.0f, 1.0f);
 
     for (size_t i = 0; i < attachedPivotAnchors.size(); ++i) {
-        const PivotAnchor& anchor = attachedPivotAnchors[i];
+        const PivotAnchorInfo& anchor = attachedPivotAnchors[i];
         Mesh* mesh = gls.GetMesh(anchor.shapeName);
         if (!mesh || anchor.vertexIndex < 0 || anchor.vertexIndex >= mesh->nVerts)
             continue;
@@ -966,8 +1000,8 @@ bool wxGLPanel::EndAttachedPivotUpdate() {
 }
 
 void wxGLPanel::MarkAttachedPivotDirty(const std::string& shapeName) {
-    auto referencesShape = [&shapeName](const std::vector<PivotAnchor>& anchors) {
-        return std::any_of(anchors.begin(), anchors.end(), [&shapeName](const PivotAnchor& anchor) {
+    auto referencesShape = [&shapeName](const std::vector<PivotAnchorInfo>& anchors) {
+        return std::any_of(anchors.begin(), anchors.end(), [&shapeName](const PivotAnchorInfo& anchor) {
             return anchor.shapeName == shapeName;
         });
     };
@@ -1005,8 +1039,8 @@ void wxGLPanel::ClearAttachedPivot() {
 }
 
 void wxGLPanel::InvalidatePivotAnchorsForShape(const std::string& shapeName) {
-    auto referencesShape = [&shapeName](const std::vector<PivotAnchor>& anchors) {
-        return std::any_of(anchors.begin(), anchors.end(), [&shapeName](const PivotAnchor& anchor) {
+    auto referencesShape = [&shapeName](const std::vector<PivotAnchorInfo>& anchors) {
+        return std::any_of(anchors.begin(), anchors.end(), [&shapeName](const PivotAnchorInfo& anchor) {
             return anchor.shapeName == shapeName;
         });
     };
@@ -1053,7 +1087,7 @@ bool wxGLPanel::CapturePivotAnchor(const wxPoint& screenPos) {
     if (!gls.UpdateCursor(screenPos.x, screenPos.y, true, &hit) || !hit.hitMesh || hit.hoverPoint < 0)
         return false;
 
-    auto it = std::find_if(pendingPivotAnchors.begin(), pendingPivotAnchors.end(), [&hit](const PivotAnchor& anchor) {
+    auto it = std::find_if(pendingPivotAnchors.begin(), pendingPivotAnchors.end(), [&hit](const PivotAnchorInfo& anchor) {
         return anchor.shapeName == hit.hitMeshName && anchor.vertexIndex == hit.hoverPoint;
     });
     if (it == pendingPivotAnchors.end())

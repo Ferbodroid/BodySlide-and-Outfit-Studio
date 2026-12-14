@@ -119,6 +119,7 @@ private:
 void AddProjectTools(OutfitStudioMcp& mcp);
 void AddAutomationTools(OutfitStudioMcp& mcp);
 void AddViewTools(OutfitStudioMcp& mcp);
+void AddPivotAnchorTools(OutfitStudioMcp& mcp);
 void AddSliderTools(OutfitStudioMcp& mcp);
 void AddConversionTools(OutfitStudioMcp& mcp);
 void AddHistoryTools(OutfitStudioMcp& mcp);

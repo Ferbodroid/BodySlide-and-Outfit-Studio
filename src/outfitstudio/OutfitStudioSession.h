@@ -105,6 +105,9 @@ public:
 	bool IsOverlayShown(ViewOverlay overlay) override;
 	void ShowOverlay(ViewOverlay overlay, bool show) override;
 
+	PivotAnchorState GetPivotAnchorState() override;
+	bool SetPivotAnchorState(const PivotAnchorState& state, std::string& outError) override;
+
 private:
 	OutfitStudioFrame& frame;
 };
