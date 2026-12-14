@@ -485,19 +485,34 @@ bool ProjectOperations::TransferStateMatches(const UndoStateShape& state, const 
 }
 
 bool ProjectOperations::CalculateSliderTransfer(const SliderTransferBatch& batch, const SliderTransferTarget& target,
-    bool replace, SliderTransferBatch::Match& match, std::unordered_map<uint16_t, Vector3>* changes, std::vector<Vector3>* before) {
-    if (!target.shape || (!replace && project.SliderDataIsExternal(batch.name, target.shape)))
+    bool replace, SliderTransferBatch::Match& match, std::unordered_map<uint16_t, Vector3>* changes, std::vector<Vector3>* before, TransferSkip* skip) {
+    if (!target.shape || (!replace && project.SliderDataIsExternal(batch.name, target.shape))) {
+        if (skip)
+            skip->reason = target.shape ? TransferSkip::Reason::Linked : TransferSkip::Reason::Unavailable;
         return false;
+    }
     std::vector<Vector3> scratch;
     auto& previous = before ? *before : scratch;
-    if (!GetSliderDeltas(target.shape, batch.name, previous).ok)
+    auto read = GetSliderDeltas(target.shape, batch.name, previous);
+    if (!read.ok) {
+        if (skip) {
+            skip->reason = TransferSkip::Reason::Unavailable;
+            skip->detail = read.error;
+        }
         return false;
-    return MeshAnalysis::TransferChanges(target.points, target.groups, batch.motions, target.toLocal, previous,
+    }
+    const bool changed = MeshAnalysis::TransferChanges(target.points, target.groups, batch.motions, target.toLocal, previous,
                                          replace, match.rms, match.clearedGroups, changes);
+    if (!changed && skip && !replace && std::any_of(previous.begin(), previous.end(), [](const Vector3& d) { return !d.IsZero(); }))
+        skip->reason = TransferSkip::Reason::Existing;
+    return changed;
 }
 
 TransferStatus ProjectOperations::PlanSliderTransfer(NiShape* source, MeshAnalysis::TransferSource& geometry, const MatTransform& toGlobal,
-    MeshAnalysis::TransferMode mode, const std::vector<SliderTransferTarget>& targets, bool replace, SliderTransferBatch& batch) {
+    MeshAnalysis::TransferMode mode, const std::vector<SliderTransferTarget>& targets, bool replace, SliderTransferBatch& batch,
+    std::vector<TransferSkip>* skipped) {
+    if (skipped)
+        skipped->clear();
     batch.targets.clear();
     batch.motions.clear();
     batch.needsReview = false;
@@ -514,10 +529,85 @@ TransferStatus ProjectOperations::PlanSliderTransfer(NiShape* source, MeshAnalys
         [](const MeshAnalysis::RigidMotion& m) { return m.fit.NeedsReview(); });
     for (size_t j = 0; j < targets.size(); ++j) {
         SliderTransferBatch::Match match{j, 0, {}};
-        if (CalculateSliderTransfer(batch, targets[j], replace, match))
+        TransferSkip skip{j, TransferSkip::Reason::NoChange, {}};
+        if (CalculateSliderTransfer(batch, targets[j], replace, match, nullptr, nullptr, skipped ? &skip : nullptr))
             batch.targets.push_back(std::move(match));
+        else if (skipped)
+            skipped->push_back(std::move(skip));
     }
     return TransferStatus::Ready;
+}
+
+// One undo step per slider. Earlier verified writes survive a later receiver failure.
+void ProjectOperations::ApplySliderTransfer(const std::vector<SliderTransferBatch>& plan,
+    const std::vector<SliderTransferTarget>& targets, bool replace, SliderTransferResult& status) {
+    status = {};
+    auto validation = ValidateTransferWrites(plan, targets);
+    if (!validation.ok) {
+        status.failure = validation.error;
+        return;
+    }
+    for (const auto& batch : plan) {
+        auto undo = std::make_unique<UndoStateProject>();
+        for (const auto& match : batch.targets) {
+            const auto& target = targets.at(match.index);
+            std::unordered_map<uint16_t, Vector3> changes;
+            std::vector<Vector3> before;
+            SliderTransferBatch::Match current{match.index, 0, {}};
+            if (!CalculateSliderTransfer(batch, target, replace, current, &changes, &before)
+                || current.clearedGroups != match.clearedGroups) {
+                status.failure = "Target data changed after analysis. Analyze the transfer again.";
+                break;
+            }
+            status.writeAttempted = true;
+            if (project.SliderDataIsExternal(batch.name, target.shape) && replace) {
+                if (project.EnsureSliderDataLocal(batch.name, target.shape).empty()) {
+                    status.failure = "Could not make linked slider data local.";
+                    break;
+                }
+                status.localizedTargets++;
+                status.projectChanged = true;
+                status.refresh |= RefreshFlags::SliderData | RefreshFlags::PendingChanges;
+            }
+
+            const size_t previousCount = undo->usss.size();
+            const OpResult changed = ChangeSliderDeltas(target.shape, batch.name, changes, *undo);
+            if (!changed.ok) {
+                status.failure = changed.error;
+                break;
+            }
+            if (undo->usss.size() == previousCount)
+                continue;
+
+            const bool previouslyChanged = status.projectChanged;
+            status.projectChanged = true;
+            auto& state = undo->usss.back();
+            state.SetTransferBaseline(std::move(before));
+            if (!TransferStateMatches(state, batch.name, true)) {
+                const bool restored = RestoreTransfer(target.shape, state, batch.name);
+                undo->usss.pop_back(); // Never replay an unverified write.
+                if (restored) {
+                    // Restoring movement may leave new data records behind.
+                    status.restoredDeltas = true;
+                    status.projectChanged = previouslyChanged;
+                    status.failure = "Could not verify the target slider data. The current receiver's deltas were restored.";
+                }
+                else {
+                    status.failure = "Could not verify the target slider data, and automatic restoration failed. Do not save until the receiver has been inspected.";
+                }
+                status.refresh |= changed.refresh;
+                break;
+            }
+            status.refresh |= changed.refresh;
+            status.appliedTargets++;
+        }
+        if (!undo->usss.empty()) {
+            editor.undoHistory.PushState(std::move(undo));
+            status.appliedSliders++;
+        }
+        if (!status.failure.empty())
+            break;
+    }
 }
 
 OpResult ProjectOperations::ChangeSliderDeltas(NiShape* shape, const std::string& sliderName, const std::unordered_map<uint16_t, Vector3>& changes, UndoStateProject& usp) {

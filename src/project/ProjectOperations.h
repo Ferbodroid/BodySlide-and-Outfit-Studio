@@ -259,6 +259,13 @@ struct SliderTransferTarget {
     nifly::MatTransform toLocal;
 };
 
+struct TransferSkip {
+    enum class Reason { Linked, Existing, Unavailable, NoChange };
+    size_t index;
+    Reason reason = Reason::NoChange;
+    std::string detail;
+};
+
 struct SliderTransferBatch {
     struct Match {
         size_t index;
@@ -269,6 +276,17 @@ struct SliderTransferBatch {
     std::vector<MeshAnalysis::RigidMotion> motions;
     std::vector<Match> targets;
     bool needsReview = false;
+};
+
+struct SliderTransferResult {
+    size_t appliedTargets = 0;
+    size_t appliedSliders = 0;
+    size_t localizedTargets = 0;
+    bool projectChanged = false;
+    bool writeAttempted = false;
+    bool restoredDeltas = false;
+    RefreshFlags refresh = RefreshFlags::None;
+    std::string failure;
 };
 
 enum class TransferStatus { Ready, Stationary, ReadError, FitError };
@@ -318,14 +336,17 @@ public:
 
     bool GetTransferGeometry(nifly::NiShape* shape, std::vector<nifly::Vector3>& points, nifly::MatTransform& toGlobal);
     TransferStatus PlanSliderTransfer(nifly::NiShape* source, MeshAnalysis::TransferSource& geometry, const nifly::MatTransform& toGlobal,
-        MeshAnalysis::TransferMode mode, const std::vector<SliderTransferTarget>& targets, bool replace, SliderTransferBatch& batch);
+        MeshAnalysis::TransferMode mode, const std::vector<SliderTransferTarget>& targets, bool replace, SliderTransferBatch& batch,
+        std::vector<TransferSkip>* skipped = nullptr);
     OpResult ValidateTransferWrites(const std::vector<SliderTransferBatch>& plan, const std::vector<SliderTransferTarget>& targets);
+    void ApplySliderTransfer(const std::vector<SliderTransferBatch>& plan, const std::vector<SliderTransferTarget>& targets,
+        bool replace, SliderTransferResult& result);
     bool RemoveStaleTransferShapes(UndoStateProject& state, bool undo);
     bool RestoreTransfer(nifly::NiShape* receiver, const UndoStateShape& state, const std::string& slider);
     bool TransferStateMatches(const UndoStateShape& state, const std::string& slider, bool applied);
     bool CalculateSliderTransfer(const SliderTransferBatch& batch, const SliderTransferTarget& target, bool replace,
         SliderTransferBatch::Match& match, std::unordered_map<uint16_t, nifly::Vector3>* changes = nullptr,
-        std::vector<nifly::Vector3>* before = nullptr);
+        std::vector<nifly::Vector3>* before = nullptr, TransferSkip* skip = nullptr);
 
 	// Replaces the deltas of the given vertices, or adds to them. Deltas are in NIF coordinates.
 	OpResult SetSliderDeltas(nifly::NiShape* shape, const std::string& sliderName, const std::unordered_map<uint16_t, nifly::Vector3>& deltas, bool add);

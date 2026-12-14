@@ -1467,66 +1467,17 @@ void OutfitStudioFrame::OnSliderTransfer(wxCommandEvent&) {
         if (wxMessageBox(message, title, wxYES_NO | wxNO_DEFAULT | wxICON_WARNING, this) != wxYES)
             return;
     }
-    auto validation = ops.ValidateTransferWrites(plan, targets);
-    if (!validation.ok) {
-        wxMessageBox(wxString::FromUTF8(validation.error), title, wxOK | wxICON_WARNING, this);
-        return;
-    }
-    RefreshFlags refresh = RefreshFlags::None;
-    wxString failure;
+    SliderTransferResult result;
     {
         wxBusyCursor busy;
-        for (auto& batch : plan) {
-            auto undo = std::make_unique<UndoStateProject>();
-            for (const auto& match : batch.targets) {
-                auto& t = targets[match.index];
-                std::unordered_map<uint16_t, Vector3> changes;
-                std::vector<Vector3> before;
-                SliderTransferBatch::Match current{match.index, 0, {}};
-                if (!ops.CalculateSliderTransfer(batch, t, overwrite->GetValue(), current, &changes, &before)
-                    || current.clearedGroups != match.clearedGroups) {
-                    failure = _("Target data changed. Analyze again.");
-                    break;
-                }
-                if (project->SliderDataIsExternal(batch.name, t.shape) && project->EnsureSliderDataLocal(batch.name, t.shape).empty()) {
-                    failure = _("Could not make linked slider data local.");
-                    break;
-                }
-                const size_t previousCount = undo->usss.size();
-                auto result = ops.ChangeSliderDeltas(t.shape, batch.name, changes, *undo);
-                if (!result.ok) {
-                    failure = wxString::FromUTF8(result.error);
-                    break;
-                }
-                refresh |= result.refresh;
-                if (undo->usss.size() == previousCount)
-                    continue;
-                auto& state = undo->usss.back();
-                state.SetTransferBaseline(std::move(before));
-                if (!ops.TransferStateMatches(state, batch.name, true)) {
-                    // Keep the undo record unless readback confirms the original values.
-                    if (ops.RestoreTransfer(t.shape, state, batch.name)) {
-                        undo->usss.pop_back();
-                        failure = _("Could not verify the target slider data. The current receiver was restored.");
-                    }
-                    else {
-                        failure = _("Could not verify the target slider data, and automatic restoration failed. Do not save until the receiver has been inspected.");
-                    }
-                    break;
-                }
-            }
-            if (!undo->usss.empty())
-                glView->GetUndoHistory()->PushState(std::move(undo));
-            if (!failure.empty())
-                break;
-        }
+        ops.ApplySliderTransfer(plan, targets, overwrite->GetValue(), result);
     }
-    ApplyRefresh(refresh);
+    ApplyRefresh(result.refresh);
     UpdateUndoTools();
-    if (external)
+    if (result.localizedTargets)
         HighlightSliderData();
-    if (!failure.empty())
-        wxMessageBox(failure + _("\nTransfer stopped. Check completed changes before saving."), title, wxOK | wxICON_WARNING, this);
+    if (!result.failure.empty())
+        wxMessageBox(wxString::FromUTF8(result.failure) + _("\nTransfer stopped. Check completed changes before saving."), title, wxOK | wxICON_WARNING, this);
 }
 
 void OutfitStudioFrame::OnSliderRigidify(wxCommandEvent& WXUNUSED(event)) {
