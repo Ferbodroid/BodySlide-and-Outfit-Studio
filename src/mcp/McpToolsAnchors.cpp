@@ -61,7 +61,8 @@ void AddPivotAnchorTools(OutfitStudioMcp& mcp) {
 		"Optional settings change Individual Origins, normal-aligned axes, local origin axes visibility, "
 		"gizmo X Mirror and marker transparency. Omitted settings stay unchanged. Individual Origins needs "
 		"a positive radius on at least one anchor before a transform can start. Refuses while viewport anchor "
-		"picking is active. selected is the zero-based anchor index, or -1 for none.";
+		"picking, animation playback or physics preview pumping is active. selected is the zero-based anchor "
+		"index, or -1 for none.";
 	const json anchorSchema = {
 		{"type", "object"},
 		{"properties", {

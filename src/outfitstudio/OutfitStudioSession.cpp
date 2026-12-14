@@ -146,8 +146,9 @@ bool OutfitStudioSession::SetPivotAnchorState(const PivotAnchorState& state, std
 		}
 	}
 
-	// Set the mode before the anchors: changing Individual Origins resets the selected anchor.
-	frame.glView->SetIndividualOrigins(state.individualOrigins);
+	// Set the mode before restoring anchors: changing Individual Origins resets the selected anchor.
+	if (frame.glView->UsesIndividualOrigins() != state.individualOrigins)
+		frame.glView->SetIndividualOrigins(state.individualOrigins);
 	frame.glView->SetNormalOrientation(state.normalOrientation);
 	frame.glView->SetShowOriginAxes(state.showOriginAxes);
 	frame.glView->SetGizmoXMirror(state.gizmoXMirror);

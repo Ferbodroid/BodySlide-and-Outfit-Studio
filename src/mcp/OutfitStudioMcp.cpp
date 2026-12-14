@@ -29,7 +29,9 @@ constexpr const char* InterfaceVersion = "1.0.0";
 constexpr const char* Instructions =
 	"Controls the open Outfit Studio window: its project (outfit shapes, sliders, bone weights) and "
 	"the reference body it is converted to. Changes show in the window and can be undone there. "
-	"Start with get_status. Tools refuse to run while the user has a dialog open or is painting. "
+	"Start with get_status. Tools refuse to run while a dialog is open, a brush stroke or transform is active, "
+	"animation is playing, or another operation is running. set_pivot_anchor_state also refuses while physics "
+	"preview is pumping. "
 	"File paths can be absolute or relative to the BodySlide folder. Tools that change the project in ways the "
 	"window can't undo take an automatic snapshot first (autoSnapshot in their result); snapshot_restore goes back "
 	"to it and snapshot_diff shows what changed. Before saving, validate_project checks for problems in game. "
@@ -56,6 +58,9 @@ const std::set<std::string> AutoSnapshotTools = {
 	"delete_sliders", "set_slider_properties", "import_slider_data", "physics_data", "transfer_zaps", "auto_fix_clipping", "import_from_game",
 	"fit_to_body", "make_contact_morph", "make_physics_chains", "apply_slider_transfer",
 };
+
+// Tools whose safety contract depends on having a recoverable snapshot before they write.
+const std::set<std::string> SnapshotRequiredTools = {"apply_slider_transfer"};
 
 // Tools of AutoSnapshotTools whose preview: true only measures, which needs no snapshot
 const std::set<std::string> ReadOnlyPreviewTools = {"make_contact_morph", "make_physics_chains"};
@@ -216,6 +221,7 @@ OutfitStudioMcp::ProgressHandler OutfitStudioMcp::OnMainThread(Handler handler, 
 
 				// A snapshot to go back to, the window can't undo what the tool does. A preview changes nothing.
 				std::string snapshotName;
+				std::string snapshotError;
 				const bool preview = ReadOnlyPreviewTools.count(toolName) && args.is_object() && args.contains("preview") && args["preview"].is_boolean() &&
 									 args["preview"].get<bool>();
 				if (autoSnapshot && !preview && owner->GetProject()) {
@@ -223,21 +229,31 @@ OutfitStudioMcp::ProgressHandler OutfitStudioMcp::OnMainThread(Handler handler, 
 						snapshotName = snapshots->SaveAutomatic(*this, toolName);
 					}
 					catch (const std::exception& error) {
+						snapshotError = error.what();
 						wxLogWarning("MCP: no automatic snapshot before %s: %s", toolName, error.what());
 					}
 				}
 
-				try {
-					*result = handler(args);
+				if (SnapshotRequiredTools.count(toolName) && owner->GetProject() && snapshotName.empty()) {
+					std::string message = "Could not create the automatic snapshot before " + toolName;
+					if (!snapshotError.empty())
+						message += ": " + snapshotError;
+					message += ". No changes were made.";
+					*result = McpToolResult::Error(message);
 				}
-				catch (const McpToolError& error) {
-					*result = McpToolResult::Error(error.what());
-				}
-				catch (const json::exception& error) {
-					*result = McpToolResult::Error(std::string("Invalid arguments: ") + error.what());
-				}
-				catch (const std::exception& error) {
-					*result = McpToolResult::Error(error.what());
+				else {
+					try {
+						*result = handler(args);
+					}
+					catch (const McpToolError& error) {
+						*result = McpToolResult::Error(error.what());
+					}
+					catch (const json::exception& error) {
+						*result = McpToolResult::Error(std::string("Invalid arguments: ") + error.what());
+					}
+					catch (const std::exception& error) {
+						*result = McpToolResult::Error(error.what());
+					}
 				}
 
 				if (!snapshotName.empty() && result->data.is_object())

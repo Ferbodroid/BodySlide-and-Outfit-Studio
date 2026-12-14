@@ -11,6 +11,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <cmath>
 #include <set>
@@ -382,6 +383,18 @@ TEST_CASE("MCP reads and sets anchored gizmo state", "[StudioSession][MCP][Ancho
 	CHECK(set.data["gizmoXMirror"] == true);
 	CHECK(set.data["markerTransparency"] == 0.25f);
 
+	McpToolResult partial = mcp.CallTool("set_pivot_anchor_state", {{"markerTransparency", 0.5}});
+	REQUIRE_FALSE(partial.isError);
+	CHECK(partial.data["anchors"].size() == 1);
+	CHECK(partial.data["selected"] == 0);
+	CHECK(partial.data["individualOrigins"] == true);
+	CHECK(partial.data["normalOrientation"] == true);
+	CHECK(partial.data["markerTransparency"] == 0.5f);
+
+	f.session.pivotAnchorState.captureActive = true;
+	CHECK(mcp.CallTool("set_pivot_anchor_state", {{"markerTransparency", 0.75}}).isError);
+	f.session.pivotAnchorState.captureActive = false;
+
 	McpToolResult invalid = mcp.CallTool("set_pivot_anchor_state", {
 		{"anchors", json::array({json{{"shape", "Body"}, {"vertex", 999999}}})}
 	});
@@ -474,4 +487,102 @@ TEST_CASE("MCP refuses to apply a stale slider transfer analysis", "[StudioSessi
 	REQUIRE(ops.GetSliderDeltas(skirt, "Grow", targetDeltas).ok);
 	CHECK(std::all_of(targetDeltas.begin(), targetDeltas.end(), [](const Vector3& v) { return v.IsZero(true); }));
 	CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+}
+
+TEST_CASE("MCP auto-detects one slider transfer anchor", "[StudioSession][MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+
+	McpToolResult preview = mcp.CallTool("analyze_slider_transfer", {
+		{"source", "Body"},
+		{"targets", {"Skirt"}},
+		{"sliders", {"Grow"}},
+		{"autoAnchors", "one"},
+		{"mode", "move"}
+	});
+	REQUIRE_FALSE(preview.isError);
+	CHECK(preview.data["anchors"].size() == 1);
+	CHECK(preview.data["plannedSliders"] == 1);
+	CHECK(preview.data["targetChanges"] == 1);
+}
+
+TEST_CASE("MCP reports protected target morphs instead of stationary sliders", "[StudioSession][MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	NiShape* skirt = f.session.project.GetWorkNif()->FindBlockByName<NiShape>("Skirt");
+	REQUIRE(skirt);
+
+	TargetDataDiffs existing;
+	for (uint16_t i = 0; i < skirt->GetNumVertices(); ++i)
+		existing[i] = Vector3(0.0f, 0.0f, 0.5f);
+	f.session.project.SetSliderFromDiff("Grow", skirt, existing);
+
+	McpToolResult preview = mcp.CallTool("analyze_slider_transfer", {
+		{"source", "Body"},
+		{"targets", {"Skirt"}},
+		{"anchors", {60}},
+		{"sliders", {"Grow"}},
+		{"mode", "move"}
+	});
+	REQUIRE_FALSE(preview.isError);
+	CHECK(preview.data["stationarySliders"].empty());
+	CHECK(preview.data["noWritableTargets"] == json::array({"Grow"}));
+	CHECK(preview.data["skippedTargetChanges"] == 1);
+	REQUIRE(preview.data["skippedTargets"].size() == 1);
+	CHECK(preview.data["skippedTargets"][0]["shape"] == "Skirt");
+	CHECK(preview.data["skippedTargets"][0]["reason"] == "existing_morph_protected");
+	CHECK(preview.data["plannedSliders"] == 0);
+}
+
+TEST_CASE("MCP requires risk approval when replacing target morphs", "[StudioSession][MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	NiShape* skirt = f.session.project.GetWorkNif()->FindBlockByName<NiShape>("Skirt");
+	REQUIRE(skirt);
+
+	TargetDataDiffs existing;
+	for (uint16_t i = 0; i < skirt->GetNumVertices(); ++i)
+		existing[i] = Vector3(0.0f, 0.0f, 0.5f);
+	f.session.project.SetSliderFromDiff("Grow", skirt, existing);
+
+	json args = {
+		{"source", "Body"},
+		{"targets", {"Skirt"}},
+		{"anchors", {60}},
+		{"sliders", {"Grow"}},
+		{"mode", "move"},
+		{"replace", true}
+	};
+	McpToolResult preview = mcp.CallTool("analyze_slider_transfer", args);
+	REQUIRE_FALSE(preview.isError);
+	CHECK(preview.data["requiresRiskConfirmation"] == true);
+	REQUIRE(preview.data["planFingerprint"].is_string());
+
+	args["planFingerprint"] = preview.data["planFingerprint"];
+	args["confirm"] = true;
+	CHECK(mcp.CallTool("apply_slider_transfer", args).isError);
+
+	args["confirmRisks"] = true;
+	McpToolResult applied = mcp.CallTool("apply_slider_transfer", args);
+	REQUIRE_FALSE(applied.isError);
+	CHECK(applied.data["completed"] == true);
+	CHECK(applied.data["partial"] == false);
+	CHECK(applied.data["changed"] == true);
+	CHECK(applied.data["localizedTargets"] == 0);
+	REQUIRE(applied.data["autoSnapshot"].is_string());
+
+	ProjectOperations ops(f.session.project, f.session.editor);
+	std::vector<Vector3> after;
+	REQUIRE(ops.GetSliderDeltas(skirt, "Grow", after).ok);
+	CHECK(std::all_of(after.begin(), after.end(), [](const Vector3& v) {
+		return v.DistanceTo(Vector3(0.0f, 0.0f, 1.0f)) < 0.001f;
+	}));
+
+	McpToolResult restore = mcp.CallTool("snapshot_restore", {{"name", applied.data["autoSnapshot"]}});
+	REQUIRE_FALSE(restore.isError);
+	std::vector<Vector3> restored;
+	REQUIRE(ops.GetSliderDeltas(skirt, "Grow", restored).ok);
+	CHECK(std::all_of(restored.begin(), restored.end(), [](const Vector3& v) {
+		return v.DistanceTo(Vector3(0.0f, 0.0f, 0.5f)) < 0.001f;
+	}));
 }
