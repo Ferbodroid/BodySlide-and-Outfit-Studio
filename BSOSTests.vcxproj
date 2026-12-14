@@ -253,6 +253,7 @@
     <ClCompile Include="src\files\MaskFile.cpp" />
     <ClCompile Include="src\files\wxDDSImage.cpp" />
     <ClCompile Include="src\mcp\McpSnapshots.cpp" />
+    <ClCompile Include="src\mcp\McpToolsAnchors.cpp" />
     <ClCompile Include="src\mcp\McpToolsAnalysis.cpp" />
     <ClCompile Include="src\mcp\McpToolsArchives.cpp" />
     <ClCompile Include="src\mcp\McpToolsAutomation.cpp" />
@@ -269,6 +270,7 @@
     <ClCompile Include="src\mcp\McpToolsSliderFiles.cpp" />
     <ClCompile Include="src\mcp\McpToolsSliders.cpp" />
     <ClCompile Include="src\mcp\McpToolsTextures.cpp" />
+    <ClCompile Include="src\mcp\McpToolsTransfer.cpp" />
     <ClCompile Include="src\mcp\McpToolsView.cpp" />
     <ClCompile Include="src\mcp\OutfitStudioMcp.cpp" />
     <ClCompile Include="src\physics\Controller.cpp" />
