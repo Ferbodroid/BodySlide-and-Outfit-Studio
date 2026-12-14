@@ -30,7 +30,7 @@ constexpr const char* Instructions =
 	"Controls the open Outfit Studio window: its project (outfit shapes, sliders, bone weights) and "
 	"the reference body it is converted to. Changes show in the window and can be undone there. "
 	"Start with get_status. Tools refuse to run while a dialog is open, a brush stroke or transform is active, "
-	"animation is playing, or another operation is running. set_pivot_anchor_state also refuses while physics "
+	"animation is playing, or another operation is running. set_pivot_anchor_state and apply_slider_transfer also refuse while physics "
 	"preview is pumping. "
 	"File paths can be absolute or relative to the BodySlide folder. Tools that change the project in ways the "
 	"window can't undo take an automatic snapshot first (autoSnapshot in their result); snapshot_restore goes back "

@@ -106,7 +106,16 @@ json TransferInputSchema(bool apply) {
 		required.push_back("planFingerprint");
 		required.push_back("confirm");
 	}
-	return McpSchema(properties, required);
+	for (const char* list : {"targets", "sliders", "anchors"}) {
+		properties[list]["minItems"] = 1;
+		properties[list]["uniqueItems"] = true;
+	}
+	properties["anchors"]["maxItems"] = 2;
+	properties["anchors"]["items"]["minimum"] = 0;
+	json schema = McpSchema(properties, required);
+	schema["additionalProperties"] = false;
+	schema["not"] = {{"required", {"anchors", "autoAnchors"}}};
+	return schema;
 }
 
 TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args) {
@@ -118,6 +127,9 @@ TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args) {
 	plan.sourceName = McpArgs::String(args, "source");
 	plan.source = mcp.Shape(plan.sourceName);
 	NiShape* reference = project.GetBaseShape();
+	for (const char* list : {"targets", "sliders"})
+		if (!args.contains(list) || !args[list].is_array())
+			McpArgs::Wrong(list, "an array of strings");
 	const std::vector<std::string> targetNames = McpArgs::Strings(args, "targets");
 	plan.sliders = McpArgs::Strings(args, "sliders");
 	plan.replace = McpArgs::Bool(args, "replace", false);
@@ -164,7 +176,10 @@ TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args) {
 	if (hasAnchors && hasAutoAnchors)
 		throw McpToolError("Use anchors or autoAnchors, not both.");
 	if (hasAnchors) {
-		anchors = McpArgs::Ints(args, "anchors");
+		if (!args["anchors"].is_array())
+			McpArgs::Wrong("anchors", "an array of vertex indices");
+		for (const auto& item : args["anchors"])
+			anchors.push_back(McpArgs::Index(item, "anchors"));
 	}
 	else if (hasAutoAnchors) {
 		const std::string automatic = McpArgs::String(args, "autoAnchors");
@@ -376,6 +391,7 @@ TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args) {
 	fingerprint.AddUInt64(anchors.size());
 	for (int vertex : anchors)
 		fingerprint.AddUInt64(static_cast<std::uint64_t>(vertex));
+	fingerprint.AddString(hasAutoAnchors ? McpArgs::String(args, "autoAnchors") : (hasAnchors ? "explicit" : "viewport"));
 	fingerprint.AddString(modeName);
 	fingerprint.AddBool(allowScale);
 	fingerprint.AddBool(plan.replace);
@@ -383,6 +399,10 @@ TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args) {
 	for (const auto& target : plan.targets) {
 		const std::string name = target.shape->name.get();
 		fingerprint.AddString(name);
+		const auto folders = project.activeSet.GetShapeDataFolders(name);
+		fingerprint.AddUInt64(folders.size());
+		for (const auto& folder : folders)
+			fingerprint.AddString(folder);
 		fingerprint.AddUInt64(target.points.size());
 		std::vector<Triangle> triangles;
 		target.shape->GetTriangles(triangles);
@@ -406,7 +426,21 @@ TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args) {
 				throw McpToolError("Could not fingerprint target morph for slider '" + name + "' on '" + target.shape->name.get() + "'.");
 			fingerprint.AddVectors(previous);
 			fingerprint.AddBool(project.SliderDataIsExternal(name, target.shape));
-			fingerprint.AddString(project.activeSet[index].TargetDataName(target.shape->name.get()));
+			// Slider aliases are keyed by morph target, which can differ from the shape.
+			// A relink can change what will be localized without changing any deltas.
+			const std::string& shapeName = target.shape->name.get();
+			auto key = project.activeSet.ShapeToTarget(shapeName);
+			if (key.empty())
+				key = shapeName;
+			fingerprint.AddString(key);
+			auto& slider = project.activeSet[index];
+			const auto alias = slider.TargetDataName(key);
+			fingerprint.AddString(alias);
+			if (auto* file = slider.GetDataFile(alias)) {
+				fingerprint.AddString(file->fileName);
+				fingerprint.AddBool(file->bLocal);
+				fingerprint.AddBool(file->bInherited);
+			}
 		}
 	}
 	plan.fingerprint = fingerprint.ToString();
@@ -442,17 +476,38 @@ TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args) {
 	return plan;
 }
 
-McpToolResult ApplyTransferPlan(OutfitStudioMcp& mcp, TransferPlan& plan) {
-	IStudioSession& session = mcp.Session();
-	OutfitProject& project = mcp.Project();
-	ProjectOperations ops = mcp.Ops();
-	RefreshFlags refresh = RefreshFlags::None;
+struct TransferStatusReport {
 	size_t appliedTargets = 0;
 	size_t appliedSliders = 0;
 	size_t localizedTargets = 0;
 	bool projectChanged = false;
 	std::string failure;
 
+	McpToolResult Result(const TransferPlan& plan) const {
+		McpToolResult result;
+		result.data = {
+			{"planFingerprint", plan.fingerprint},
+			{"appliedSliders", appliedSliders},
+			{"appliedTargets", appliedTargets},
+			{"localizedTargets", localizedTargets},
+			{"changed", projectChanged},
+			{"completed", failure.empty()},
+			{"partial", !failure.empty() && projectChanged}
+		};
+		if (!failure.empty()) {
+			result.isError = true;
+			result.data["error"] = failure;
+			result.data["failure"] = failure;
+		}
+		return result;
+	}
+};
+
+void ApplyTransferPlan(OutfitStudioMcp& mcp, TransferPlan& plan, TransferStatusReport& status) {
+	IStudioSession& session = mcp.Session();
+	OutfitProject& project = mcp.Project();
+	ProjectOperations ops = mcp.Ops();
+	RefreshFlags refresh = RefreshFlags::None;
 	for (auto& batch : plan.batches) {
 		auto undo = std::make_unique<UndoStateProject>();
 		for (const auto& match : batch.targets) {
@@ -462,71 +517,60 @@ McpToolResult ApplyTransferPlan(OutfitStudioMcp& mcp, TransferPlan& plan) {
 			SliderTransferBatch::Match current{match.index, 0, {}};
 			if (!ops.CalculateSliderTransfer(batch, target, plan.replace, current, &changes, &before)
 				|| current.clearedGroups != match.clearedGroups) {
-				failure = "Target data changed after analysis. Analyze the transfer again.";
+				status.failure = "Target data changed after analysis. Analyze the transfer again.";
 				break;
 			}
 			if (project.SliderDataIsExternal(batch.name, target.shape) && plan.replace) {
 				if (project.EnsureSliderDataLocal(batch.name, target.shape).empty()) {
-					failure = "Could not make linked slider data local.";
+					status.failure = "Could not make linked slider data local.";
 					break;
 				}
-				localizedTargets++;
-				projectChanged = true;
+				status.localizedTargets++;
+				status.projectChanged = true;
 				refresh |= RefreshFlags::SliderData;
 			}
 
 			const size_t previousCount = undo->usss.size();
 			const OpResult changed = ops.ChangeSliderDeltas(target.shape, batch.name, changes, *undo);
 			if (!changed.ok) {
-				failure = changed.error;
+				status.failure = changed.error;
 				break;
 			}
-			refresh |= changed.refresh;
 			if (undo->usss.size() == previousCount)
 				continue;
 
+			const bool previouslyChanged = status.projectChanged;
+			status.projectChanged = true;
 			auto& state = undo->usss.back();
 			state.SetTransferBaseline(std::move(before));
 			if (!ops.TransferStateMatches(state, batch.name, true)) {
 				if (ops.RestoreTransfer(target.shape, state, batch.name)) {
+					status.projectChanged = previouslyChanged;
 					undo->usss.pop_back();
-					failure = "Could not verify the target slider data. The current receiver was restored.";
+					status.failure = "Could not verify the target slider data. The current receiver was restored.";
 				}
 				else {
-					projectChanged = true;
-					failure = "Could not verify the target slider data, and automatic restoration failed. Do not save until the receiver has been inspected.";
+					refresh |= changed.refresh;
+					undo->usss.pop_back(); // Never replay an unverified write.
+					status.failure = "Could not verify the target slider data, and automatic restoration failed. Do not save until the receiver has been inspected.";
 				}
 				break;
 			}
-			appliedTargets++;
-			projectChanged = true;
+			refresh |= changed.refresh;
+			status.appliedTargets++;
 		}
 		if (!undo->usss.empty()) {
 			session.Editor().undoHistory.PushState(std::move(undo));
-			appliedSliders++;
+			status.appliedSliders++;
 		}
-		if (!failure.empty())
+		if (!status.failure.empty())
 			break;
 	}
 
+	if (status.projectChanged)
+		session.SetPendingChanges();
 	session.ApplyRefresh(refresh);
 	session.UpdateUndoTools();
-	if (projectChanged)
-		session.SetPendingChanges();
-
-	McpToolResult result;
-	result.data = {
-		{"planFingerprint", plan.fingerprint},
-		{"appliedSliders", appliedSliders},
-		{"appliedTargets", appliedTargets},
-		{"localizedTargets", localizedTargets},
-		{"changed", projectChanged},
-		{"completed", failure.empty()},
-		{"partial", !failure.empty() && projectChanged}
-	};
-	if (!failure.empty())
-		result.data["failure"] = failure;
-	return result;
 }
 
 } // namespace
@@ -542,7 +586,8 @@ void AddTransferTools(OutfitStudioMcp& mcp) {
 		"a planFingerprint. Pass that fingerprint to apply_slider_transfer; any relevant project change invalidates it.";
 	analyze.inputSchema = TransferInputSchema(false);
 	analyze.readOnly = true;
-	analyze.handler = [&mcp](const json& args) {
+	analyze.handler = [&mcp, properties = analyze.inputSchema["properties"]](const json& args) {
+		McpArgs::CheckFields(args, properties);
 		TransferPlan plan = BuildTransferPlan(mcp, args);
 		McpToolResult result;
 		result.data = plan.report;
@@ -556,16 +601,24 @@ void AddTransferTools(OutfitStudioMcp& mcp) {
 		"Applies the exact plan returned by analyze_slider_transfer. Repeat the same source, targets, sliders, "
 		"anchors or autoAnchors, mode, allowScale and replace arguments, and pass its planFingerprint. Rebuilds "
 		"the plan and refuses if its fingerprint changed. Requires confirm=true and, when the analysis reports any risk reason, "
-		"confirmRisks=true. Each changed slider is one undo step; an automatic project snapshot is also saved.";
+		"confirmRisks=true. Refuses during anchor editing or physics preview. Each changed slider is one undo step. "
+		"Undo does not restore links. A mandatory in-memory snapshot is saved before writing, even for undoable changes. "
+		"Use snapshot_restore with autoSnapshot to recover links and deltas. Restoring clears undo history and viewport anchors.";
 	apply.inputSchema = TransferInputSchema(true);
-	apply.handler = [&mcp](const json& args) {
-		if (!McpArgs::Bool(args, "confirm", false))
-			throw McpToolError("Set confirm=true only after reviewing the analysis.");
+	apply.handler = [&mcp, properties = apply.inputSchema["properties"]](const json& args) {
+		McpArgs::CheckFields(args, properties);
+		const auto state = mcp.Session().GetPivotAnchorState();
+		if (state.captureActive || state.editingActive || state.physicsActive)
+			throw McpToolError("Finish anchor editing and stop physics preview before applying a transfer.");
+		const bool confirm = McpArgs::Bool(args, "confirm", false);
+		const bool confirmRisks = McpArgs::Bool(args, "confirmRisks", false);
 		TransferPlan plan = BuildTransferPlan(mcp, args);
 		const std::string expected = McpArgs::String(args, "planFingerprint");
 		if (expected != plan.fingerprint)
 			throw McpToolError("The project geometry or slider data changed after analysis. Run analyze_slider_transfer again.");
-		if (plan.requiresRiskConfirmation && !McpArgs::Bool(args, "confirmRisks", false))
+		if (!confirm)
+			throw McpToolError("Set confirm=true only after reviewing the analysis.");
+		if (plan.requiresRiskConfirmation && !confirmRisks)
 			throw McpToolError("The analysis reports risks. Review riskReasons and set confirmRisks=true only if you accept them.");
 		if (plan.batches.empty())
 			throw McpToolError("The analysis contains no writable slider changes.");
@@ -580,15 +633,16 @@ void AddTransferTools(OutfitStudioMcp& mcp) {
 		if (snapshotName.empty())
 			throw McpToolError("Could not create the automatic snapshot; no changes were made.");
 
-		McpToolResult result;
+		TransferStatusReport status;
 		try {
-			result = ApplyTransferPlan(mcp, plan);
+			ApplyTransferPlan(mcp, plan, status);
 		}
 		catch (const std::exception& error) {
-			result = McpToolResult::Error(error.what());
+			status.failure = std::string("Transfer interrupted: ") + error.what();
+			if (status.projectChanged)
+				mcp.Session().SetPendingChanges();
 		}
-		if (!result.data.is_object())
-			result.data = json::object();
+		auto result = status.Result(plan);
 		result.data["autoSnapshot"] = snapshotName;
 		return result;
 	};

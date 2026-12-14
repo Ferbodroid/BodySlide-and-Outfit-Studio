@@ -328,20 +328,24 @@ void McpSnapshotStore::Save(OutfitStudioMcp& mcp, const std::string& name) {
 std::string McpSnapshotStore::SaveAutomatic(OutfitStudioMcp& mcp, const std::string& tool, const std::string& keep) {
 	Track(&mcp.Project());
 
+	// A failed capture or allocation must leave the last good checkpoints intact.
+	Entry entry;
+	std::string name = "auto-" + std::to_string(automaticCount + 1);
+	entry.name = name;
+	entry.snapshot = mcp.Ops().CaptureSnapshot();
+	entry.automatic = true;
+	entry.tool = tool;
+	entries.push_back(std::move(entry));
+	++automaticCount;
+
 	size_t automatic = std::count_if(entries.begin(), entries.end(), [](const Entry& e) { return e.automatic; });
-	if (automatic >= MaxAutomatic) {
+	if (automatic > MaxAutomatic) {
 		auto oldest = std::find_if(entries.begin(), entries.end(), [&](const Entry& e) { return e.automatic && e.name != keep; });
 		if (oldest != entries.end())
 			entries.erase(oldest);
 	}
 
-	Entry entry;
-	entry.name = "auto-" + std::to_string(++automaticCount);
-	entry.snapshot = mcp.Ops().CaptureSnapshot();
-	entry.automatic = true;
-	entry.tool = tool;
-	entries.push_back(std::move(entry));
-	return entries.back().name;
+	return name;
 }
 
 bool McpSnapshotStore::Remove(const std::string& name) {
