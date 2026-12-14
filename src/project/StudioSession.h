@@ -5,6 +5,8 @@ See the included LICENSE file
 
 #pragma once
 
+#include "components/PivotAnchor.h"
+
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -154,4 +156,9 @@ public:
 	virtual bool FrameBone(const std::string& boneName, float minWeight = 0.1f) = 0;
 	virtual bool IsOverlayShown(ViewOverlay overlay) = 0;
 	virtual void ShowOverlay(ViewOverlay overlay, bool show) = 0;
+
+	// Committed anchors and settings of the viewport's anchored transform gizmo.
+	virtual PivotAnchorState GetPivotAnchorState() = 0;
+	// Sets the committed state directly, without starting mouse-based anchor capture.
+	virtual bool SetPivotAnchorState(const PivotAnchorState& state, std::string& outError) = 0;
 };

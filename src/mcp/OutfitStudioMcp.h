@@ -61,7 +61,7 @@ public:
 	// Adds a tool whose handler runs on the main thread, once the window isn't busy. Messages the
 	// project shows and warnings or errors it logs while the tool runs are returned with the result,
 	// and the window's progress bar is reported as progress. Tools that change the project in ways the
-	// window can't undo get an automatic snapshot before they run.
+	// window can't undo get an automatic snapshot before they write.
 	void AddTool(McpTool tool, std::chrono::milliseconds timeout = std::chrono::minutes(10));
 
 	// Calls a tool the way a client's call runs it, without the server. Unknown tools give an error result.
@@ -119,6 +119,8 @@ private:
 void AddProjectTools(OutfitStudioMcp& mcp);
 void AddAutomationTools(OutfitStudioMcp& mcp);
 void AddViewTools(OutfitStudioMcp& mcp);
+void AddPivotAnchorTools(OutfitStudioMcp& mcp);
+void AddTransferTools(OutfitStudioMcp& mcp);
 void AddSliderTools(OutfitStudioMcp& mcp);
 void AddConversionTools(OutfitStudioMcp& mcp);
 void AddHistoryTools(OutfitStudioMcp& mcp);

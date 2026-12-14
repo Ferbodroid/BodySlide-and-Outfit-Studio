@@ -6,6 +6,7 @@ See the included LICENSE file
 #pragma once
 
 #include "ToolID.h"
+#include "components/PivotAnchor.h"
 #include "components/TweakBrush.h"
 #include "components/UndoHistory.h"
 #include "files/MaterialFile.h"
@@ -63,14 +64,20 @@ public:
     }
 
     void BeginPivotAnchorCapture();
+    bool SetPivotAnchors(const std::vector<PivotAnchorInfo>& anchors, int selectedIndex = -1);
+    std::vector<PivotAnchorInfo> GetPivotAnchors() const { return attachedPivotAnchors; }
     void SetGizmoXMirror(bool enabled) { gizmoXMirror = enabled; }
+    bool IsGizmoXMirror() const { return gizmoXMirror; }
     void SetNormalOrientation(bool enabled) { normalOrientation = enabled; UpdateAttachedPivot(); }
+    bool IsNormalOrientation() const { return normalOrientation; }
     void SetShowOriginAxes(bool enabled) { showOriginAxes = enabled; UpdateAttachedPivot(); }
+    bool ShowsOriginAxes() const { return showOriginAxes; }
     void SetIndividualOrigins(bool enabled);
     void ClearPivotAnchors();
     void CancelPivotAnchorCapture();
     bool IsPivotAnchorCaptureActive() const { return pivotAnchorCaptureActive; }
     bool UsesIndividualOrigins() const { return individualOrigins; }
+    bool IsEditingPivotAnchor() const { return isSelectingPivotAnchor || isAdjustingPivotAnchorRadius; }
     bool HasPivotAnchors() const { return !attachedPivotAnchors.empty(); }
     size_t GetOriginCount() const { return attachedPivotAnchors.size(); }
     int GetSelectedOrigin() const { return selectedPivotAnchorIndex; }
@@ -380,14 +387,8 @@ public:
 	void SetHoverBone(const std::string& bone);
 
 private:
-    struct PivotAnchor {
-        std::string shapeName;
-        int vertexIndex = -1;
-        float radius = 0.0f;
-    };
-
     bool ResolveAttachedPivotCenter(nifly::Vector3& center);
-    bool ResolvePivotAnchorCenter(const std::vector<PivotAnchor>& anchors, nifly::Vector3& center);
+    bool ResolvePivotAnchorCenter(const std::vector<PivotAnchorInfo>& anchors, nifly::Vector3& center);
     void UpdateAttachedPivotMarkers(const nifly::Vector3& center);
     void ClearAttachedPivotMarkers();
     bool CapturePivotAnchor(const wxPoint& screenPos);
@@ -436,8 +437,8 @@ private:
 
 	std::unique_ptr<wxGLContext> context;
 
-    std::vector<PivotAnchor> attachedPivotAnchors;
-    std::vector<PivotAnchor> pendingPivotAnchors;
+    std::vector<PivotAnchorInfo> attachedPivotAnchors;
+    std::vector<PivotAnchorInfo> pendingPivotAnchors;
     bool individualOrigins = false;
     bool gizmoXMirror = false;
     bool normalOrientation = false;

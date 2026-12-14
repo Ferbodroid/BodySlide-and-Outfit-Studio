@@ -7,6 +7,7 @@ See the included LICENSE file
 
 #include "McpProtocol.h"
 
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -24,6 +25,25 @@ inline const nlohmann::json* Find(const nlohmann::json& args, const char* name) 
 
 [[noreturn]] inline void Wrong(const char* name, const char* expected) {
 	throw McpToolError(std::string("Argument '") + name + "' has to be " + expected + ".");
+}
+
+// Opt-in for tools that accept only the fields advertised by their schema.
+inline void CheckFields(const nlohmann::json& args, const nlohmann::json& properties) {
+	if (!args.is_object())
+		throw McpToolError("Expected an object.");
+	for (const auto& item : args.items()) {
+		if (!properties.contains(item.key()))
+			throw McpToolError("Unknown argument '" + item.key() + "'.");
+		if (item.value().is_null())
+			throw McpToolError("Argument '" + item.key() + "' cannot be null.");
+	}
+}
+
+// nlohmann's get<int>() narrows large JSON integers without reporting overflow.
+inline int Index(const nlohmann::json& value, const char* name, int minimum = 0) {
+	if (!value.is_number_integer() || value.get<double>() < minimum || value.get<double>() > std::numeric_limits<int>::max())
+		Wrong(name, "an in-range integer index");
+	return value.get<int>();
 }
 
 inline bool Has(const nlohmann::json& args, const char* name) {

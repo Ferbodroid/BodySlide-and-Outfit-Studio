@@ -7,7 +7,29 @@ See the included LICENSE file
 
 #include "project/StudioSession.h"
 
+#include <wx/defs.h>
+#include <wx/modalhook.h>
+
 class OutfitStudioFrame;
+
+// Native file pickers can run a modal loop without appearing in wxTopLevelWindows.
+// Observe ShowModal for the lifetime of the window, including nested dialogs.
+class StudioModalTracker final : private wxModalDialogHook {
+public:
+	StudioModalTracker() { Register(); }
+	bool Active() const { return depth != 0; }
+
+private:
+	int Enter(wxDialog*) override {
+		++depth;
+		return wxID_NONE;
+	}
+	void Exit(wxDialog*) override {
+		if (depth)
+			--depth;
+	}
+	unsigned depth = 0;
+};
 
 // The session of an Outfit Studio window, for its MCP server and automation
 class OutfitStudioSession : public IStudioSession {
@@ -105,6 +127,10 @@ public:
 	bool IsOverlayShown(ViewOverlay overlay) override;
 	void ShowOverlay(ViewOverlay overlay, bool show) override;
 
+	PivotAnchorState GetPivotAnchorState() override;
+	bool SetPivotAnchorState(const PivotAnchorState& state, std::string& outError) override;
+
 private:
 	OutfitStudioFrame& frame;
+	StudioModalTracker modal;
 };

@@ -1,6 +1,8 @@
 #include "components/PoseData.h"
 #include "components/RefTemplates.h"
 #include "mcp/OutfitStudioMcp.h"
+#include "mcp/McpSnapshots.h"
+#include "outfitstudio/OutfitStudioSession.h"
 #include "project/AutomationRunner.h"
 #include "project/OutfitProject.h"
 #include "project/ProjectOperations.h"
@@ -10,8 +12,13 @@
 #include "utils/MainThreadDispatcher.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <httplib.h>
+#include <future>
 
+#include <algorithm>
 #include <filesystem>
+#include <cmath>
+#include <set>
 #include <map>
 #include <memory>
 #include <random>
@@ -54,13 +61,13 @@ struct TargetGameScope {
 };
 
 // Flat grid at height z, (n + 1) x (n + 1) vertices spanning 0 to 10, saved as a NIF with one shape
-std::string WriteGridNif(const std::filesystem::path& dir, const std::string& fileName, const std::string& shapeName, int n, float z) {
+std::string WriteGridNif(const std::filesystem::path& dir, const std::string& fileName, const std::string& shapeName, int n, float z, float offsetX = 0.0f) {
 	std::vector<Vector3> verts;
 	std::vector<Triangle> tris;
 	std::vector<Vector2> uvs;
 	for (int y = 0; y <= n; y++)
 		for (int x = 0; x <= n; x++) {
-			verts.emplace_back(x * 10.0f / n, y * 10.0f / n, z);
+			verts.emplace_back(offsetX + x * 10.0f / n, y * 10.0f / n, z);
 			uvs.emplace_back(static_cast<float>(x) / n, static_cast<float>(y) / n);
 		}
 	for (int y = 0; y < n; y++)
@@ -85,9 +92,13 @@ public:
 	OutfitProject* project = nullptr;
 	std::map<std::string, std::unique_ptr<Mesh>> meshes;
 
+	std::function<void()> onMeshRead;
+
 	MeshHost() { SetInteractive(false); }
 
 	Mesh* GetShapeMesh(const std::string& shapeName) override {
+		if (onMeshRead)
+			onMeshRead();
 		auto it = meshes.find(shapeName);
 		return it != meshes.end() ? it->second.get() : nullptr;
 	}
@@ -112,11 +123,25 @@ public:
 	std::vector<std::string> selectedShapes;
 	bool pendingChanges = false;
 	int progressDepth = 0;
+	PivotAnchorState pivotAnchorState;
+	std::string busy;
+	bool failRefresh = false;
+	bool failEditor = false;
+	std::function<void()> onNextEditor;
 
 	TestSession() { host.project = &project; }
 
 	OutfitProject* GetProject() override { return &project; }
-	EditorState& Editor() override { return editor; }
+	EditorState& Editor() override {
+		if (onNextEditor) {
+			auto callback = std::move(onNextEditor);
+			onNextEditor = nullptr;
+			callback();
+		}
+		if (failEditor)
+			throw std::runtime_error("Editor unavailable");
+		return editor;
+	}
 	SwitchableHost& Host() override { return host; }
 	PoseDataCollection& Poses() override { return poses; }
 	AnimSkeleton& Skeleton() override { return skeleton; }
@@ -128,7 +153,7 @@ public:
 	void UpdateTitle() override {}
 
 	MainThreadDispatcher& Dispatcher() override { return dispatcher; }
-	std::string GetBusyReason() override { return {}; }
+	std::string GetBusyReason() override { return busy; }
 	bool InProgress() override { return progressDepth > 0; }
 	void StartProgress(const std::string&) override { progressDepth++; }
 	void EndAllProgress() override { progressDepth = 0; }
@@ -224,6 +249,8 @@ public:
 		ops.RestoreMasks(snapshot);
 	}
 	void ApplyRefresh(RefreshFlags flags) override {
+		if (failRefresh)
+			throw std::runtime_error("Refresh interrupted");
 		if (HasRefresh(flags, RefreshFlags::ShapeList) || HasRefresh(flags, RefreshFlags::Meshes))
 			host.BuildMeshes();
 	}
@@ -241,6 +268,35 @@ public:
 	bool FrameBone(const std::string&, float = 0.1f) override { return false; }
 	bool IsOverlayShown(ViewOverlay) override { return false; }
 	void ShowOverlay(ViewOverlay, bool) override {}
+
+	PivotAnchorState GetPivotAnchorState() override { return pivotAnchorState; }
+	bool SetPivotAnchorState(const PivotAnchorState& state, std::string& outError) override {
+		if (state.captureActive || state.editingActive || state.physicsActive) {
+			outError = "Anchor capture is read-only.";
+			return false;
+		}
+		if (state.selectedIndex < -1 || state.selectedIndex >= static_cast<int>(state.anchors.size())
+			|| (state.anchors.empty() && state.selectedIndex != -1)) {
+			outError = "Selected anchor is out of range.";
+			return false;
+		}
+		std::set<std::pair<std::string, int>> seen;
+		for (const auto& anchor : state.anchors) {
+			Mesh* mesh = GetMesh(anchor.shapeName);
+			if (!mesh || anchor.vertexIndex < 0 || anchor.vertexIndex >= mesh->nVerts
+				|| !std::isfinite(anchor.radius) || anchor.radius < 0.0f || anchor.radius > 1000.0f
+				|| !seen.emplace(anchor.shapeName, anchor.vertexIndex).second) {
+				outError = "Invalid pivot anchor.";
+				return false;
+			}
+		}
+		if (!std::isfinite(state.markerTransparency) || state.markerTransparency < 0.0f || state.markerTransparency > 1.0f) {
+			outError = "Invalid marker transparency.";
+			return false;
+		}
+		pivotAnchorState = state;
+		return true;
+	}
 };
 
 // A session with a body grid as the reference, with a "Grow" slider, and a skirt grid above it
@@ -316,4 +372,627 @@ TEST_CASE("MCP tools run on a session without a window", "[StudioSession]") {
 	CHECK(f.HasShape("Skirt"));
 	CHECK_FALSE(f.HasShape("Dress"));
 	CHECK(f.session.GetMesh("Skirt"));
+}
+
+
+TEST_CASE("MCP reads and sets anchored gizmo state", "[StudioSession][MCP][Anchors]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+
+	McpToolResult initial = mcp.CallTool("get_pivot_anchors", json::object());
+	REQUIRE_FALSE(initial.isError);
+	CHECK(initial.data["anchors"].empty());
+	CHECK(initial.data["captureActive"] == false);
+	CHECK(initial.data["markerTransparency"] == 0.5f);
+
+	McpToolResult set = mcp.CallTool("set_pivot_anchor_state", {
+		{"anchors", json::array({json{{"shape", "Body"}, {"vertex", 60}, {"radius", 0.75}}})},
+		{"selected", 0},
+		{"individualOrigins", true},
+		{"normalOrientation", true},
+		{"showOriginAxes", true},
+		{"gizmoXMirror", true},
+		{"markerTransparency", 0.25}
+	});
+	REQUIRE_FALSE(set.isError);
+	CHECK(set.data["anchors"].size() == 1);
+	CHECK(set.data["anchors"][0]["shape"] == "Body");
+	CHECK(set.data["anchors"][0]["vertex"] == 60);
+	CHECK(set.data["anchors"][0]["radius"] == 0.75f);
+	CHECK(set.data["selected"] == 0);
+	CHECK(set.data["individualOrigins"] == true);
+	CHECK(set.data["normalOrientation"] == true);
+	CHECK(set.data["showOriginAxes"] == true);
+	CHECK(set.data["gizmoXMirror"] == true);
+	CHECK(set.data["markerTransparency"] == 0.25f);
+
+	McpToolResult partial = mcp.CallTool("set_pivot_anchor_state", {{"markerTransparency", 0.5}});
+	REQUIRE_FALSE(partial.isError);
+	CHECK(partial.data["anchors"].size() == 1);
+	CHECK(partial.data["selected"] == 0);
+	CHECK(partial.data["individualOrigins"] == true);
+	CHECK(partial.data["normalOrientation"] == true);
+	CHECK(partial.data["markerTransparency"] == 0.5f);
+
+	CHECK(partial.data["showOriginAxes"] == true);
+	CHECK(partial.data["gizmoXMirror"] == true);
+	CHECK(partial.data["anchors"] == set.data["anchors"]);
+	for (const auto& invalid : std::vector<json>{
+			{{"selected", 1}}, {{"selected", 4294967296ULL}}, {{"markerTransparency", 1.00000001}},
+			{{"anchors", {{{"shape", "Body"}, {"vertex", 4294967296ULL}}}}},
+			{{"anchors", {{{"shape", "Body"}, {"vertex", 60}, {"radius", -1}}}}},
+			{{"anchors", {{{"shape", "Body"}, {"vertex", 60}, {"radius", 1000.000001}}}}},
+			{{"anchors", {{{"shape", "Body"}, {"vertex", 60}, {"raduis", 1}}}}}})
+		CHECK(mcp.CallTool("set_pivot_anchor_state", invalid).isError);
+	CHECK(mcp.CallTool("get_pivot_anchors", json::object()).data == partial.data);
+	auto shared = mcp.CallTool("set_pivot_anchor_state", {{"individualOrigins", false}});
+	REQUIRE_FALSE(shared.isError);
+	CHECK(shared.data["selected"] == 0);
+	CHECK(shared.data["individualOrigins"] == false);
+
+	f.session.pivotAnchorState.captureActive = true;
+	CHECK(mcp.CallTool("set_pivot_anchor_state", {{"markerTransparency", 0.75}}).isError);
+	f.session.pivotAnchorState.captureActive = false;
+
+	McpToolResult invalid = mcp.CallTool("set_pivot_anchor_state", {
+		{"anchors", json::array({json{{"shape", "Body"}, {"vertex", 999999}}})}
+	});
+	CHECK(invalid.isError);
+	CHECK(mcp.CallTool("get_pivot_anchors", json::object()).data["anchors"].size() == 1);
+
+	McpToolResult clear = mcp.CallTool("set_pivot_anchor_state", {{"anchors", json::array()}});
+	REQUIRE_FALSE(clear.isError);
+	CHECK(clear.data["anchors"].empty());
+	CHECK(clear.data["selected"] == -1);
+}
+
+
+TEST_CASE("MCP analyzes and applies slider transfer with an approved plan", "[StudioSession][MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+
+	McpToolResult anchors = mcp.CallTool("set_pivot_anchor_state", {
+		{"anchors", json::array({json{{"shape", "Body"}, {"vertex", 60}}})}
+	});
+	REQUIRE_FALSE(anchors.isError);
+
+	json args = {
+		{"source", "Body"},
+		{"targets", {"Skirt"}},
+		{"sliders", {"Grow"}},
+		{"mode", "move"}
+	};
+	McpToolResult preview = mcp.CallTool("analyze_slider_transfer", args);
+	REQUIRE_FALSE(preview.isError);
+	CHECK(preview.data["plannedSliders"] == 1);
+	CHECK(preview.data["targetChanges"] == 1);
+	CHECK(preview.data["requiresRiskConfirmation"] == false);
+	REQUIRE(preview.data["planFingerprint"].is_string());
+
+	NiShape* skirt = f.session.project.GetWorkNif()->FindBlockByName<NiShape>("Skirt");
+	REQUIRE(skirt);
+	ProjectOperations ops(f.session.project, f.session.editor);
+	std::vector<Vector3> before;
+	REQUIRE(ops.GetSliderDeltas(skirt, "Grow", before).ok);
+	CHECK(std::all_of(before.begin(), before.end(), [](const Vector3& v) { return v.IsZero(true); }));
+
+	args["planFingerprint"] = preview.data["planFingerprint"];
+	args["confirm"] = true;
+	McpToolResult applied = mcp.CallTool("apply_slider_transfer", args);
+	REQUIRE_FALSE(applied.isError);
+	CHECK(applied.data["completed"] == true);
+	CHECK(applied.data["appliedSliders"] == 1);
+	CHECK(applied.data["appliedTargets"] == 1);
+	REQUIRE(applied.data["autoSnapshot"].is_string());
+	CHECK(f.session.editor.undoHistory.CanUndo());
+
+	std::vector<Vector3> after;
+	REQUIRE(ops.GetSliderDeltas(skirt, "Grow", after).ok);
+	REQUIRE(after.size() == skirt->GetNumVertices());
+	for (const auto& delta : after)
+		CHECK(delta.DistanceTo(Vector3(0.0f, 0.0f, 1.0f)) < 0.001f);
+}
+
+TEST_CASE("MCP refuses to apply a stale slider transfer analysis", "[StudioSession][MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	json args = {
+		{"source", "Body"},
+		{"targets", {"Skirt"}},
+		{"anchors", {60}},
+		{"sliders", {"Grow"}},
+		{"mode", "move"}
+	};
+	McpToolResult preview = mcp.CallTool("analyze_slider_transfer", args);
+	REQUIRE_FALSE(preview.isError);
+	REQUIRE(preview.data["planFingerprint"].is_string());
+
+	NiShape* body = f.session.project.GetWorkNif()->FindBlockByName<NiShape>("Body");
+	NiShape* skirt = f.session.project.GetWorkNif()->FindBlockByName<NiShape>("Skirt");
+	REQUIRE(body);
+	REQUIRE(skirt);
+	TargetDataDiffs changed;
+	for (uint16_t i = 0; i < body->GetNumVertices(); ++i)
+		changed[i] = Vector3(0.0f, 0.0f, 2.0f);
+	f.session.project.SetSliderFromDiff("Grow", body, changed);
+
+	args["planFingerprint"] = preview.data["planFingerprint"];
+	args["confirm"] = true;
+	McpToolResult stale = mcp.CallTool("apply_slider_transfer", args);
+	CHECK(stale.isError);
+
+	ProjectOperations ops(f.session.project, f.session.editor);
+	std::vector<Vector3> targetDeltas;
+	REQUIRE(ops.GetSliderDeltas(skirt, "Grow", targetDeltas).ok);
+	CHECK(std::all_of(targetDeltas.begin(), targetDeltas.end(), [](const Vector3& v) { return v.IsZero(true); }));
+	CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+}
+
+TEST_CASE("MCP auto-detects one slider transfer anchor", "[StudioSession][MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+
+	McpToolResult preview = mcp.CallTool("analyze_slider_transfer", {
+		{"source", "Body"},
+		{"targets", {"Skirt"}},
+		{"sliders", {"Grow"}},
+		{"autoAnchors", "one"},
+		{"mode", "move"}
+	});
+	REQUIRE_FALSE(preview.isError);
+	CHECK(preview.data["anchors"].size() == 1);
+	CHECK(preview.data["plannedSliders"] == 1);
+	CHECK(preview.data["targetChanges"] == 1);
+}
+
+TEST_CASE("MCP reports protected target morphs instead of stationary sliders", "[StudioSession][MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	NiShape* skirt = f.session.project.GetWorkNif()->FindBlockByName<NiShape>("Skirt");
+	REQUIRE(skirt);
+
+	TargetDataDiffs existing;
+	for (uint16_t i = 0; i < skirt->GetNumVertices(); ++i)
+		existing[i] = Vector3(0.0f, 0.0f, 0.5f);
+	f.session.project.SetSliderFromDiff("Grow", skirt, existing);
+
+	McpToolResult preview = mcp.CallTool("analyze_slider_transfer", {
+		{"source", "Body"},
+		{"targets", {"Skirt"}},
+		{"anchors", {60}},
+		{"sliders", {"Grow"}},
+		{"mode", "move"}
+	});
+	REQUIRE_FALSE(preview.isError);
+	CHECK(preview.data["stationarySliders"].empty());
+	CHECK(preview.data["noWritableTargets"] == json::array({"Grow"}));
+	CHECK(preview.data["skippedTargetChanges"] == 1);
+	REQUIRE(preview.data["skippedTargets"].size() == 1);
+	CHECK(preview.data["skippedTargets"][0]["shape"] == "Skirt");
+	CHECK(preview.data["skippedTargets"][0]["reason"] == "existing_morph_protected");
+	CHECK(preview.data["plannedSliders"] == 0);
+}
+
+TEST_CASE("MCP requires risk approval when replacing target morphs", "[StudioSession][MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	NiShape* skirt = f.session.project.GetWorkNif()->FindBlockByName<NiShape>("Skirt");
+	REQUIRE(skirt);
+
+	TargetDataDiffs existing;
+	for (uint16_t i = 0; i < skirt->GetNumVertices(); ++i)
+		existing[i] = Vector3(0.0f, 0.0f, 0.5f);
+	f.session.project.SetSliderFromDiff("Grow", skirt, existing);
+
+	json args = {
+		{"source", "Body"},
+		{"targets", {"Skirt"}},
+		{"anchors", {60}},
+		{"sliders", {"Grow"}},
+		{"mode", "move"},
+		{"replace", true}
+	};
+	McpToolResult preview = mcp.CallTool("analyze_slider_transfer", args);
+	REQUIRE_FALSE(preview.isError);
+	CHECK(preview.data["requiresRiskConfirmation"] == true);
+	REQUIRE(preview.data["planFingerprint"].is_string());
+
+	args["planFingerprint"] = preview.data["planFingerprint"];
+	args["confirm"] = true;
+	McpToolResult denied = mcp.CallTool("apply_slider_transfer", args);
+	CHECK(denied.isError);
+	CHECK_FALSE((denied.data.is_object() && denied.data.contains("autoSnapshot")));
+
+	args["confirmRisks"] = true;
+	McpToolResult applied = mcp.CallTool("apply_slider_transfer", args);
+	REQUIRE_FALSE(applied.isError);
+	CHECK(applied.data["completed"] == true);
+	CHECK(applied.data["partial"] == false);
+	CHECK(applied.data["changed"] == true);
+	CHECK(applied.data["localizedTargets"] == 0);
+	REQUIRE(applied.data["autoSnapshot"].is_string());
+
+	ProjectOperations ops(f.session.project, f.session.editor);
+	std::vector<Vector3> after;
+	REQUIRE(ops.GetSliderDeltas(skirt, "Grow", after).ok);
+	CHECK(std::all_of(after.begin(), after.end(), [](const Vector3& v) {
+		return v.DistanceTo(Vector3(0.0f, 0.0f, 1.0f)) < 0.001f;
+	}));
+
+	McpToolResult restore = mcp.CallTool("snapshot_restore", {{"name", applied.data["autoSnapshot"]}});
+	REQUIRE_FALSE(restore.isError);
+	NiShape* restoredSkirt = f.session.project.GetWorkNif()->FindBlockByName<NiShape>("Skirt");
+	REQUIRE(restoredSkirt);
+	std::vector<Vector3> restored;
+	REQUIRE(ops.GetSliderDeltas(restoredSkirt, "Grow", restored).ok);
+	CHECK(std::all_of(restored.begin(), restored.end(), [](const Vector3& v) {
+		return v.DistanceTo(Vector3(0.0f, 0.0f, 0.5f)) < 0.001f;
+	}));
+}
+
+TEST_CASE("Transfer approvals bind the selected anchors and leave rejected calls checkpoint-free", "[MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	json args = {{"source", "Body"}, {"targets", {"Skirt"}}, {"sliders", {"Grow"}}, {"autoAnchors", "pair"}};
+	auto failed = mcp.CallTool("analyze_slider_transfer", args);
+	REQUIRE(failed.isError);
+	CHECK(failed.data.at("error").get<std::string>().find("X = 0") != std::string::npos);
+	args["autoAnchors"] = "one";
+	auto preview = mcp.CallTool("analyze_slider_transfer", args);
+	REQUIRE_FALSE(preview.isError);
+	args["planFingerprint"] = preview.data.at("planFingerprint");
+	CHECK(mcp.CallTool("apply_slider_transfer", args).isError);
+	args["confirm"] = true;
+	args["confirmRisks"] = "false";
+	CHECK(mcp.CallTool("apply_slider_transfer", args).isError);
+	args.erase("confirmRisks");
+	for (bool* busy : {&f.session.pivotAnchorState.captureActive, &f.session.pivotAnchorState.editingActive,
+					   &f.session.pivotAnchorState.physicsActive}) {
+		*busy = true;
+		CHECK(mcp.CallTool("apply_slider_transfer", args).isError);
+		*busy = false;
+	}
+	args.erase("autoAnchors");
+	args["anchors"] = preview.data.at("anchors");
+	CHECK(mcp.CallTool("apply_slider_transfer", args).isError);
+	args["anchors"] = {4294967296ULL};
+	args.erase("confirm");
+	args.erase("planFingerprint");
+	CHECK(mcp.CallTool("analyze_slider_transfer", args).isError);
+	CHECK(mcp.Snapshots().Names().empty());
+	CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+}
+
+TEST_CASE("Transfer localizes only an approved link and restores its data and ownership", "[MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	auto& project = f.session.project;
+	auto* skirt = mcp.Shape("Skirt");
+	project.activeSet.AddShapeTarget("Skirt", "Clothing");
+	project.SetSliderFromDiff("Grow", skirt, {{0, Vector3(0, 0, 0.5f)}});
+	auto* file = project.activeSet["Grow"].GetDataFile("ClothingGrow");
+	REQUIRE(file);
+	file->bLocal = false;
+	file->bInherited = true;
+	file->fileName = "Original.osd/ClothingGrow";
+	project.activeSet.SetTargetDataFolders("Clothing", {"Shared"});
+	json args = {{"source", "Body"}, {"targets", {"Skirt"}}, {"sliders", {"Grow"}}, {"anchors", {60}}};
+	auto skipped = mcp.CallTool("analyze_slider_transfer", args);
+	REQUIRE_FALSE(skipped.isError);
+	CHECK(skipped.data["skippedTargets"].at(0)["reason"] == "linked_morph_protected");
+	args["replace"] = true;
+	auto preview = mcp.CallTool("analyze_slider_transfer", args);
+	REQUIRE_FALSE(preview.isError);
+	REQUIRE(preview.data["linkedMorphsToLocalize"] == 1);
+	json apply = args;
+	apply["planFingerprint"] = preview.data.at("planFingerprint");
+	apply["confirm"] = true;
+	apply["confirmRisks"] = true;
+	file->fileName = "Relink.osd/ClothingGrow";
+	CHECK(mcp.CallTool("apply_slider_transfer", apply).isError);
+	CHECK(mcp.Snapshots().Names().empty());
+	file->fileName = "Original.osd/ClothingGrow";
+	auto written = mcp.CallTool("apply_slider_transfer", apply);
+	REQUIRE_FALSE(written.isError);
+	CHECK(written.data["localizedTargets"] == 1);
+	CHECK_FALSE(project.SliderDataIsExternal("Grow", skirt));
+	REQUIRE(mcp.Snapshots().Automatic().size() == 1);
+	auto repeat = mcp.CallTool("analyze_slider_transfer", args);
+	REQUIRE_FALSE(repeat.isError);
+	CHECK(repeat.data["targetChanges"] == 0);
+	CHECK(repeat.data["skippedTargets"].at(0)["reason"] == "no_writable_change");
+	apply["planFingerprint"] = repeat.data.at("planFingerprint");
+	CHECK(mcp.CallTool("apply_slider_transfer", apply).isError);
+	CHECK(mcp.Snapshots().Automatic().size() == 1);
+	auto* undo = f.session.editor.undoHistory.GetCurState();
+	REQUIRE(undo);
+	REQUIRE(undo->usss.size() == 1);
+	CHECK(mcp.Ops().TransferStateMatches(undo->usss.front(), "Grow", true));
+	REQUIRE_FALSE(mcp.CallTool("snapshot_restore", {{"name", written.data.at("autoSnapshot")}}).isError);
+	CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+	skirt = mcp.Shape("Skirt");
+	CHECK(project.GetBaseShape() == mcp.Shape("Body"));
+	CHECK(project.SliderDataIsExternal("Grow", skirt));
+	CHECK(project.activeSet.ShapeToTarget("Skirt") == "Clothing");
+	CHECK(project.activeSet.GetShapeDataFolders("Skirt") == std::vector<std::string>{"Shared"});
+	file = project.activeSet["Grow"].GetDataFile("ClothingGrow");
+	REQUIRE(file);
+	CHECK(file->bInherited);
+	CHECK_FALSE(file->bLocal);
+	CHECK(file->fileName == "Original.osd/ClothingGrow");
+	std::vector<Vector3> restored;
+	REQUIRE(mcp.Ops().GetSliderDeltas(skirt, "Grow", restored).ok);
+	CHECK(restored.at(0).DistanceTo(Vector3(0, 0, 0.5f)) < 0.001f);
+	CHECK(restored.at(1).IsZero());
+}
+
+TEST_CASE("Transfer failures retain recovery data and report actual writes", "[MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	json args = {{"source", "Body"}, {"targets", {"Skirt"}}, {"sliders", {"Grow"}}, {"anchors", {60}}};
+	auto preview = mcp.CallTool("analyze_slider_transfer", args);
+	REQUIRE_FALSE(preview.isError);
+	args["planFingerprint"] = preview.data.at("planFingerprint");
+	args["confirm"] = true;
+	SECTION("Failed mask capture preserves even the oldest checkpoint") {
+		for (size_t i = 0; i < McpSnapshotStore::MaxAutomatic; ++i)
+			mcp.Snapshots().SaveAutomatic(mcp, "fixture");
+		const auto before = mcp.Snapshots().Names();
+		f.session.host.onMeshRead = [] { throw std::runtime_error("Mask capture failed"); };
+		auto failed = mcp.CallTool("apply_slider_transfer", args);
+		REQUIRE(failed.isError);
+		CHECK(failed.data.at("error").get<std::string>().find("Mask capture failed") != std::string::npos);
+		CHECK(mcp.Snapshots().Names() == before);
+		CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+		CHECK_FALSE(f.session.pendingChanges);
+	}
+	SECTION("Editor unavailable immediately after capture") {
+		f.session.host.onMeshRead = [&] { f.session.failEditor = true; };
+		auto failed = mcp.CallTool("apply_slider_transfer", args);
+		f.session.failEditor = false;
+		REQUIRE(failed.isError);
+		CHECK(failed.data.at("changed") == false);
+		CHECK(failed.data.at("partial") == false);
+		CHECK(failed.data.at("completed") == false);
+		CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+	}
+	SECTION("A target protected between planning and the first write is a tool error") {
+		// Inject an intervening edit while the checkpoint reads mesh masks.
+		auto* skirt = mcp.Shape("Skirt");
+		f.session.host.onMeshRead = [&] {
+			f.session.project.SetSliderFromDiff("Grow", skirt, {{0, Vector3(0, 0, 0.25f)}});
+		};
+		auto failed = mcp.CallTool("apply_slider_transfer", args);
+		f.session.host.onMeshRead = nullptr;
+		REQUIRE(failed.isError);
+		CHECK(failed.data.at("changed") == false);
+		CHECK(failed.data.at("partial") == false);
+		CHECK(failed.data.at("completed") == false);
+		CHECK(failed.data.at("appliedTargets") == 0);
+		CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+		REQUIRE_FALSE(mcp.CallTool("snapshot_restore", {{"name", failed.data.at("autoSnapshot")}}).isError);
+	}
+	SECTION("An interrupted mutation leaves changed data without a returned undo step") {
+		auto* skirt = mcp.Shape("Skirt");
+		f.session.host.onMeshRead = [&] {
+			// Simulate a lower-level write followed by an exception after checkpoint capture.
+			f.session.onNextEditor = [&] {
+				f.session.project.SetSliderFromDiff("Grow", skirt, {{0, Vector3(0, 0, 0.5f)}});
+				throw std::runtime_error("Interrupted mutation");
+			};
+		};
+		auto failed = mcp.CallTool("apply_slider_transfer", args);
+		f.session.host.onMeshRead = nullptr;
+		REQUIRE(failed.isError);
+		CHECK(failed.data.at("changed") == true);
+		CHECK(failed.data.at("partial") == true);
+		CHECK(failed.data.at("completed") == false);
+		CHECK(failed.data.at("appliedTargets") == 0);
+		CHECK(f.session.pendingChanges);
+		REQUIRE_FALSE(mcp.CallTool("snapshot_restore", {{"name", failed.data.at("autoSnapshot")}}).isError);
+	}
+	SECTION("Refresh fails after the write") {
+		f.session.failRefresh = true;
+		auto failed = mcp.CallTool("apply_slider_transfer", args);
+		f.session.failRefresh = false;
+		REQUIRE(failed.isError);
+		CHECK(failed.data.at("changed") == true);
+		CHECK(failed.data.at("partial") == true);
+		CHECK(failed.data.at("completed") == false);
+		CHECK(failed.data.at("appliedTargets") == 1);
+		CHECK(f.session.pendingChanges);
+		REQUIRE_FALSE(mcp.CallTool("snapshot_restore", {{"name", failed.data.at("autoSnapshot")}}).isError);
+	}
+	std::vector<Vector3> deltas;
+	REQUIRE(mcp.Ops().GetSliderDeltas(mcp.Shape("Skirt"), "Grow", deltas).ok);
+	CHECK(std::all_of(deltas.begin(), deltas.end(), [](const Vector3& d) { return d.IsZero(); }));
+}
+
+TEST_CASE("Automatic pair assigns both sides across shapes and reports stationary sliders separately", "[MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	auto& project = f.session.project;
+	REQUIRE(project.ImportNIF(WriteGridNif(f.folder.path, "Left.nif", "Left", 4, 0.5f, -10), false) == 0);
+	auto* body = mcp.Shape("Body");
+	std::vector<Vector3> vertices;
+	REQUIRE(project.GetWorkNif()->GetVertsForShape(body, vertices));
+	TargetDataDiffs grow;
+	for (uint16_t i = 0; i < vertices.size(); ++i) {
+		vertices[i].x -= 5;
+		grow[i] = Vector3(0, 0, vertices[i].x < 0 ? 2.0f : 1.0f);
+	}
+	project.GetWorkNif()->SetVertsForShape(body, vertices);
+	project.SetSliderFromDiff("Grow", body, grow);
+	project.AddEmptySlider("Still");
+	f.session.host.BuildMeshes();
+	json args = {{"source", "Body"}, {"targets", {"Skirt", "Left"}}, {"sliders", {"Grow", "Still"}}, {"autoAnchors", "pair"}};
+	auto preview = mcp.CallTool("analyze_slider_transfer", args);
+	REQUIRE_FALSE(preview.isError);
+	REQUIRE(preview.data["anchors"].size() == 2);
+	CHECK(vertices.at(preview.data["anchors"][0].get<size_t>()).x < 0);
+	CHECK(vertices.at(preview.data["anchors"][1].get<size_t>()).x > 0);
+	CHECK(preview.data["stationarySliders"] == json::array({"Still"}));
+	CHECK(preview.data["targetChanges"] == 2);
+	args["planFingerprint"] = preview.data.at("planFingerprint");
+	args["confirm"] = true;
+	args["confirmRisks"] = true;
+	auto applied = mcp.CallTool("apply_slider_transfer", args);
+	REQUIRE_FALSE(applied.isError);
+	CHECK(applied.data["appliedSliders"] == 1);
+	CHECK(applied.data["appliedTargets"] == 2);
+	for (const char* shape : {"Skirt", "Left"}) {
+		std::vector<Vector3> deltas;
+		REQUIRE(mcp.Ops().GetSliderDeltas(mcp.Shape(shape), "Grow", deltas).ok);
+		const Vector3 expected(0, 0, std::string(shape) == "Left" ? 2.0f : 1.0f);
+		for (const auto& delta : deltas)
+			CHECK(delta.DistanceTo(expected) < 0.001f);
+	}
+}
+
+TEST_CASE("Native modal dialogs block the session until the last dialog closes", "[MCP][StudioSession]") {
+	StudioModalTracker tracker;
+	CHECK_FALSE(tracker.Active());
+	REQUIRE(wxModalDialogHook::CallEnter(nullptr) == wxID_NONE);
+	CHECK(tracker.Active());
+	REQUIRE(wxModalDialogHook::CallEnter(nullptr) == wxID_NONE);
+	wxModalDialogHook::CallExit(nullptr);
+	CHECK(tracker.Active());
+	wxModalDialogHook::CallExit(nullptr);
+	CHECK_FALSE(tracker.Active());
+}
+
+TEST_CASE("Outfit Studio exposes anchor and transfer tools over loopback HTTP", "[MCP][StudioSession][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	std::string error;
+	REQUIRE(mcp.Start(0, "", error));
+	const auto url = mcp.GetUrl();
+	httplib::Client client(url.substr(0, url.rfind('/')));
+	client.set_read_timeout(10, 0);
+	httplib::Headers headers;
+	int id = 0;
+	auto request = [&](const std::string& method, const json& params) {
+		json message = {{"jsonrpc", "2.0"}, {"id", ++id}, {"method", method}, {"params", params}};
+		// The worker waits for the same dispatcher that the window normally pumps.
+		auto pending = std::async(std::launch::async, [&] {
+			return client.Post("/mcp", headers, message.dump(), "application/json");
+		});
+		while (pending.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready)
+			f.session.dispatcher.ProcessPending();
+		auto response = pending.get();
+		REQUIRE(response);
+		REQUIRE(response->status == 200);
+		if (method == "initialize")
+			headers.emplace("Mcp-Session-Id", response->get_header_value("Mcp-Session-Id"));
+		auto reply = json::parse(response->body);
+		REQUIRE(reply.at("id") == id);
+		return reply.at("result");
+	};
+	request("initialize", json::object());
+	json tools;
+	const auto listing = request("tools/list", json::object());
+	for (const auto& tool : listing.at("tools"))
+		tools[tool.at("name").get<std::string>()] = tool;
+	CHECK(tools.at("get_pivot_anchors")["annotations"]["readOnlyHint"] == true);
+	CHECK(tools.at("set_pivot_anchor_state")["inputSchema"]["properties"]["anchors"]["items"]["additionalProperties"] == false);
+	CHECK(tools.at("analyze_slider_transfer")["annotations"]["readOnlyHint"] == true);
+	auto& apply = tools.at("apply_slider_transfer");
+	CHECK(apply["annotations"]["destructiveHint"] == true);
+	CHECK(apply["inputSchema"]["required"] == json::array({"source", "targets", "sliders", "planFingerprint", "confirm"}));
+	CHECK(apply["inputSchema"]["properties"]["confirmRisks"]["type"] == "boolean");
+	auto call = [&](const std::string& name, const json& args, bool expectError = false) {
+		auto result = request("tools/call", {{"name", name}, {"arguments", args}});
+		REQUIRE(result.at("isError") == expectError);
+		CHECK(json::parse(result.at("content").at(0).at("text").get<std::string>()) == result.at("structuredContent"));
+		return result.at("structuredContent");
+	};
+	call("set_pivot_anchor_state", {{"anchors", {{{"shape", "Body"}, {"vertex", 60}}}}});
+	json args = {{"source", "Body"}, {"targets", {"Skirt"}}, {"sliders", {"Grow"}}};
+	auto preview = call("analyze_slider_transfer", args);
+	args["planFingerprint"] = preview.at("planFingerprint");
+	args["confirm"] = true;
+	f.session.busy = "A brush stroke is in progress.";
+	CHECK(call("apply_slider_transfer", args, true).contains("error"));
+	f.session.busy.clear();
+	CHECK(mcp.Snapshots().Names().empty());
+	auto written = call("apply_slider_transfer", args);
+	CHECK(written.at("completed") == true);
+	CHECK(call("apply_slider_transfer", args, true).contains("error"));
+	CHECK(mcp.Snapshots().Automatic().size() == 1);
+	call("snapshot_restore", {{"name", written.at("autoSnapshot")}});
+}
+
+TEST_CASE("Receiver rollback may leave a new data record until snapshot restore", "[MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	auto ops = mcp.Ops();
+	auto* skirt = mcp.Shape("Skirt");
+	const json args = {{"source", "Body"}, {"targets", {"Skirt"}}, {"sliders", {"Grow"}}, {"anchors", {60}}};
+	auto fingerprint = [&]() {
+		auto analysis = mcp.CallTool("analyze_slider_transfer", args);
+		REQUIRE_FALSE(analysis.isError);
+		return analysis.data.at("planFingerprint").get<std::string>();
+	};
+	const auto original = fingerprint();
+	const auto snapshot = mcp.Snapshots().SaveAutomatic(mcp, "apply_slider_transfer");
+	std::vector<Vector3> before;
+	REQUIRE(ops.GetSliderDeltas(skirt, "Grow", before).ok);
+	UndoStateProject step;
+	REQUIRE(ops.ChangeSliderDeltas(skirt, "Grow", {{0, Vector3(0, 0, 1)}}, step).ok);
+	REQUIRE(step.usss.size() == 1);
+	auto& receiver = step.usss.front();
+	receiver.SetTransferBaseline(before);
+	REQUIRE(ops.SetSliderDeltas(skirt, "Grow", {{0, Vector3(0, 0, 2)}}, false).ok);
+	REQUIRE_FALSE(ops.TransferStateMatches(receiver, "Grow", true));
+	REQUIRE(ops.RestoreTransfer(skirt, receiver, "Grow"));
+	REQUIRE(ops.TransferStateMatches(receiver, "Grow", false));
+	CHECK_FALSE(f.session.project.activeSet["Grow"].TargetDataName("Skirt").empty());
+	CHECK(fingerprint() != original);
+	REQUIRE_FALSE(mcp.CallTool("snapshot_restore", {{"name", snapshot}}).isError);
+	CHECK(f.session.project.activeSet["Grow"].TargetDataName("Skirt").empty());
+	CHECK(fingerprint() == original);
+}
+
+TEST_CASE("Shared transfer checks every receiver before the first write", "[StudioSession][Transfer][MCP]") {
+	SessionFixture f;
+	ProjectOperations ops(f.session.project, f.session.editor);
+	auto* nif = f.session.project.GetWorkNif();
+	auto* source = nif->FindBlockByName<NiShape>("Body");
+	SliderTransferTarget target;
+	target.shape = nif->FindBlockByName<NiShape>("Skirt");
+	REQUIRE(source);
+	REQUIRE(target.shape);
+	std::vector<Vector3> body;
+	nifly::MatTransform fromSource, fromTarget;
+	REQUIRE(ops.GetTransferGeometry(source, body, fromSource));
+	REQUIRE(ops.GetTransferGeometry(target.shape, target.points, fromTarget));
+	target.toLocal = fromTarget.InverseTransform();
+	target.groups.assign(target.points.size(), 0);
+	std::vector<Triangle> surface;
+	source->GetTriangles(surface);
+	std::vector<int> anchors{60};
+	MeshAnalysis::TransferSource geometry(body, surface, anchors, false, false);
+	SliderTransferBatch batch;
+	batch.name = "Grow";
+	std::vector<SliderTransferTarget> targets{target};
+	REQUIRE(ops.PlanSliderTransfer(source, geometry, fromSource, MeshAnalysis::TransferMode::Move, targets, false, batch) == TransferStatus::Ready);
+	REQUIRE(batch.targets.size() == 1);
+
+	SliderTransferResult result;
+	batch.targets.push_back({1, 0, {}});
+	ops.ApplySliderTransfer({batch}, targets, false, result);
+	CHECK_FALSE(result.failure.empty());
+	CHECK_FALSE(result.writeAttempted);
+	CHECK_FALSE(f.session.editor.undoHistory.CanUndo());
+
+	batch.targets.pop_back();
+	ops.ApplySliderTransfer({batch}, targets, false, result);
+	REQUIRE(result.failure.empty());
+	CHECK(result.appliedTargets == 1);
+	CHECK(f.session.editor.undoHistory.CanUndo());
+	std::vector<Vector3> after;
+	REQUIRE(ops.GetSliderDeltas(target.shape, "Grow", after).ok);
+	REQUIRE(after.size() == target.points.size());
+	for (const auto& delta : after)
+		CHECK(delta.DistanceTo(Vector3(0, 0, 1)) < 0.001f);
 }

@@ -167,6 +167,9 @@
     <ClCompile Include="src\mcp\McpSnapshots.cpp">
       <Filter>MCP</Filter>
     </ClCompile>
+    <ClCompile Include="src\mcp\McpToolsAnchors.cpp">
+      <Filter>MCP</Filter>
+    </ClCompile>
     <ClCompile Include="src\mcp\McpToolsAnalysis.cpp">
       <Filter>MCP</Filter>
     </ClCompile>
@@ -213,6 +216,9 @@
       <Filter>MCP</Filter>
     </ClCompile>
     <ClCompile Include="src\mcp\McpToolsTextures.cpp">
+      <Filter>MCP</Filter>
+    </ClCompile>
+    <ClCompile Include="src\mcp\McpToolsTransfer.cpp">
       <Filter>MCP</Filter>
     </ClCompile>
     <ClCompile Include="src\mcp\McpToolsView.cpp">
