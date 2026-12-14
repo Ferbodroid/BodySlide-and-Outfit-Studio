@@ -120,7 +120,7 @@ bool OutfitStudioSession::SetPivotAnchorState(const PivotAnchorState& state, std
 	std::set<std::pair<std::string, int>> seen;
 	for (const auto& anchor : state.anchors) {
 		NiShape* shape = frame.project->GetWorkNif()->FindBlockByName<NiShape>(anchor.shapeName);
-		Mesh* mesh = frame.glView->GetMesh(anchor.shapeName);
+		Mesh* mesh = frame.glView->gls.GetMesh(anchor.shapeName);
 		if (!shape || !mesh) {
 			outError = "There is no loaded shape '" + anchor.shapeName + "'.";
 			return false;

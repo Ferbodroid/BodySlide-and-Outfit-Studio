@@ -12,6 +12,7 @@ See the included LICENSE file
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <iomanip>
 #include <limits>
@@ -329,6 +330,8 @@ TransferPlan BuildTransferPlan(OutfitStudioMcp& mcp, const json& args) {
 	TransferFingerprint fingerprint;
 	fingerprint.AddUInt64(project.GetInstanceId());
 	fingerprint.AddString(plan.sourceName);
+	fingerprint.AddBool(plan.source == reference);
+	fingerprint.AddUInt64(static_cast<std::uint64_t>(fitMode));
 	fingerprint.AddUInt64(body.size());
 	fingerprint.AddUInt64(MeshAnalysis::TransferTopology(body.size(), surface));
 	fingerprint.AddVectors(body);
