@@ -18,6 +18,7 @@ See the included LICENSE file
 #include <limits>
 #include <set>
 #include <sstream>
+#include <utility>
 
 using nlohmann::json;
 using namespace nifly;

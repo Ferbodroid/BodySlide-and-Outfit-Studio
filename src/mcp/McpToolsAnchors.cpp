@@ -7,6 +7,8 @@ See the included LICENSE file
 #include "McpHelpers.h"
 #include "project/StudioSession.h"
 
+#include <utility>
+
 using nlohmann::json;
 
 namespace {
@@ -57,8 +59,9 @@ void AddPivotAnchorTools(OutfitStudioMcp& mcp) {
 		"Sets committed pivot anchors directly by shape name and vertex index, without mouse picking. "
 		"An empty anchors array clears them. Each anchor can include a radius (default 0). "
 		"Optional settings change Individual Origins, normal-aligned axes, local origin axes visibility, "
-		"gizmo X Mirror and marker transparency. Omitted settings stay unchanged. Refuses while viewport "
-		"anchor picking is active. selected is the zero-based anchor index, or -1 for none.";
+		"gizmo X Mirror and marker transparency. Omitted settings stay unchanged. Individual Origins needs "
+		"a positive radius on at least one anchor before a transform can start. Refuses while viewport anchor "
+		"picking is active. selected is the zero-based anchor index, or -1 for none.";
 	const json anchorSchema = {
 		{"type", "object"},
 		{"properties", {
