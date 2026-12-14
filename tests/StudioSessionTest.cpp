@@ -580,8 +580,10 @@ TEST_CASE("MCP requires risk approval when replacing target morphs", "[StudioSes
 
 	McpToolResult restore = mcp.CallTool("snapshot_restore", {{"name", applied.data["autoSnapshot"]}});
 	REQUIRE_FALSE(restore.isError);
+	NiShape* restoredSkirt = f.session.project.GetWorkNif()->FindBlockByName<NiShape>("Skirt");
+	REQUIRE(restoredSkirt);
 	std::vector<Vector3> restored;
-	REQUIRE(ops.GetSliderDeltas(skirt, "Grow", restored).ok);
+	REQUIRE(ops.GetSliderDeltas(restoredSkirt, "Grow", restored).ok);
 	CHECK(std::all_of(restored.begin(), restored.end(), [](const Vector3& v) {
 		return v.DistanceTo(Vector3(0.0f, 0.0f, 0.5f)) < 0.001f;
 	}));
