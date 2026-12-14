@@ -103,6 +103,11 @@ bool OutfitStudioSession::SetPivotAnchorState(const PivotAnchorState& state, std
 		outError = "Finish or cancel viewport anchor picking before changing anchors.";
 		return false;
 	}
+	if ((frame.animation && frame.animation->IsPlaying())
+		|| (frame.physicsPreview && frame.physicsPreview->IsPumping())) {
+		outError = "Stop animation and physics preview before changing pivot anchors.";
+		return false;
+	}
 	if (!frame.project || !frame.project->GetWorkNif()) {
 		outError = "No project is loaded.";
 		return false;
