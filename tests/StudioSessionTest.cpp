@@ -896,3 +896,34 @@ TEST_CASE("Outfit Studio exposes anchor and transfer tools over loopback HTTP", 
 	CHECK(mcp.Snapshots().Automatic().size() == 1);
 	call("snapshot_restore", {{"name", written.at("autoSnapshot")}});
 }
+
+TEST_CASE("Receiver rollback may leave a new data record until snapshot restore", "[MCP][Transfer]") {
+	SessionFixture f;
+	OutfitStudioMcp mcp(f.session);
+	auto ops = mcp.Ops();
+	auto* skirt = mcp.Shape("Skirt");
+	const json args = {{"source", "Body"}, {"targets", {"Skirt"}}, {"sliders", {"Grow"}}, {"anchors", {60}}};
+	auto fingerprint = [&]() {
+		auto analysis = mcp.CallTool("analyze_slider_transfer", args);
+		REQUIRE_FALSE(analysis.isError);
+		return analysis.data.at("planFingerprint").get<std::string>();
+	};
+	const auto original = fingerprint();
+	const auto snapshot = mcp.Snapshots().SaveAutomatic(mcp, "apply_slider_transfer");
+	std::vector<Vector3> before;
+	REQUIRE(ops.GetSliderDeltas(skirt, "Grow", before).ok);
+	UndoStateProject step;
+	REQUIRE(ops.ChangeSliderDeltas(skirt, "Grow", {{0, Vector3(0, 0, 1)}}, step).ok);
+	REQUIRE(step.usss.size() == 1);
+	auto& receiver = step.usss.front();
+	receiver.SetTransferBaseline(before);
+	REQUIRE(ops.SetSliderDeltas(skirt, "Grow", {{0, Vector3(0, 0, 2)}}, false).ok);
+	REQUIRE_FALSE(ops.TransferStateMatches(receiver, "Grow", true));
+	REQUIRE(ops.RestoreTransfer(skirt, receiver, "Grow"));
+	REQUIRE(ops.TransferStateMatches(receiver, "Grow", false));
+	CHECK_FALSE(f.session.project.activeSet["Grow"].TargetDataName("Skirt").empty());
+	CHECK(fingerprint() != original);
+	REQUIRE_FALSE(mcp.CallTool("snapshot_restore", {{"name", snapshot}}).isError);
+	CHECK(f.session.project.activeSet["Grow"].TargetDataName("Skirt").empty());
+	CHECK(fingerprint() == original);
+}

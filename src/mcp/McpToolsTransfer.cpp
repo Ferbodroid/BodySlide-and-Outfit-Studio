@@ -503,7 +503,7 @@ struct TransferStatusReport {
 	}
 };
 
-void ApplyTransferPlan(OutfitStudioMcp& mcp, TransferPlan& plan, TransferStatusReport& status) {
+void ApplyTransferPlan(OutfitStudioMcp& mcp, const json& args, TransferPlan& plan, TransferStatusReport& status) {
 	IStudioSession& session = mcp.Session();
 	OutfitProject& project = mcp.Project();
 	ProjectOperations ops = mcp.Ops();
@@ -544,16 +544,21 @@ void ApplyTransferPlan(OutfitStudioMcp& mcp, TransferPlan& plan, TransferStatusR
 			auto& state = undo->usss.back();
 			state.SetTransferBaseline(std::move(before));
 			if (!ops.TransferStateMatches(state, batch.name, true)) {
-				if (ops.RestoreTransfer(target.shape, state, batch.name)) {
-					status.projectChanged = previouslyChanged;
-					undo->usss.pop_back();
-					status.failure = "Could not verify the target slider data. The current receiver was restored.";
+				const bool restored = ops.RestoreTransfer(target.shape, state, batch.name);
+				undo->usss.pop_back(); // Never replay an unverified write.
+				if (restored) {
+					// RestoreTransfer verifies deltas only. A first write can leave a new data
+					// record even when every delta returned to zero. Recheck only on failure.
+					status.projectChanged = previouslyChanged || BuildTransferPlan(mcp, args).fingerprint != plan.fingerprint;
+					status.failure = "Could not verify the target slider data. The current receiver's deltas were restored.";
+					if (status.projectChanged)
+						status.failure += " Project changes remain. Use snapshot_restore with autoSnapshot to recover the original state.";
 				}
 				else {
-					refresh |= changed.refresh;
-					undo->usss.pop_back(); // Never replay an unverified write.
 					status.failure = "Could not verify the target slider data, and automatic restoration failed. Do not save until the receiver has been inspected.";
 				}
+				if (status.projectChanged)
+					refresh |= changed.refresh;
 				break;
 			}
 			refresh |= changed.refresh;
@@ -635,7 +640,7 @@ void AddTransferTools(OutfitStudioMcp& mcp) {
 
 		TransferStatusReport status;
 		try {
-			ApplyTransferPlan(mcp, plan, status);
+			ApplyTransferPlan(mcp, args, plan, status);
 		}
 		catch (const std::exception& error) {
 			status.failure = std::string("Transfer interrupted: ") + error.what();
