@@ -684,6 +684,8 @@ if(BSOS_BUILD_TESTS)
 		tests/StarfieldDataTest.cpp
 		tests/StarfieldSpaceTest.cpp
 		tests/StudioSessionTest.cpp
+		tests/AABBTreeRayTest.cpp
+		tests/AdaptiveShrinkwrapTest.cpp
 		tests/SurfaceFitTest.cpp
 		tests/TextureConvertTest.cpp
 	)

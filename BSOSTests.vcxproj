@@ -348,6 +348,8 @@
     <ClCompile Include="tests\ProjectUtilTest.cpp" />
     <ClCompile Include="tests\GameUtilTest.cpp" />
     <ClCompile Include="tests\ProjectPackerTest.cpp" />
+    <ClCompile Include="tests\AABBTreeRayTest.cpp" />
+    <ClCompile Include="tests\AdaptiveShrinkwrapTest.cpp" />
     <ClCompile Include="tests\SurfaceFitTest.cpp" />
     <ClCompile Include="tests\TextureConvertTest.cpp" />
     <ClCompile Include="src\components\ArchiveIndex.cpp" />

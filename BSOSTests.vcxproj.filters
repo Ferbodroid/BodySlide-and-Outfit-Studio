@@ -563,6 +563,12 @@
     <ClCompile Include="tests\ProjectPackerTest.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
+    <ClCompile Include="tests\AABBTreeRayTest.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
+    <ClCompile Include="tests\AdaptiveShrinkwrapTest.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
     <ClCompile Include="tests\SurfaceFitTest.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
