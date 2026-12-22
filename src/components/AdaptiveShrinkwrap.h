@@ -6,6 +6,10 @@ See the included LICENSE file
 
 #include "MeshAnalysis.h"
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <vector>
 
 namespace AdaptiveShrinkwrap {
 using nifly::Matrix3;
@@ -27,25 +31,33 @@ struct Status {
 	explicit operator bool() const { return error == Error::None; }
 };
 enum class Mode { Follow, Snap };
-struct Binding {
-	size_t facet;
-	Vector3 bary;
-	Matrix3 restFrame;
-	Vector3 offset;
-};
-
+// Evaluators own reusable scratch storage. Use a separate instance per concurrent
+// preview. A failed operation preserves both the published output and valid inputs.
 class Attachments {
-	Surface original{};
-	Points samples;
+	struct Binding {
+		size_t frame;
+		Vector3 bary, offset;
+	};
+	struct Frame {
+		size_t facet;
+		Matrix3 axes;
+	};
+	uint64_t key = 0;
+	size_t vertexCount = 0;
+	Faces topology;
+	Points samples, scratch;
+	std::vector<Frame> frames;
 	std::vector<Binding> bindings;
+	Status BindValidated(const Surface& surface, const Points& target, const std::vector<MeshAnalysis::SurfacePoint>& hits);
+	Status Reconstruct(const Surface& current, Mode mode);
 
 public:
 	// One ordered sample per target. For directional hits pass facet and bary from NearestRayHit.
 	Status Bind(const Surface& surface, const Points& target, const std::vector<MeshAnalysis::SurfacePoint>& hits);
 	Status BindClosest(const Surface& surface, const Points& target, float radius);
-	Status Follow(const Surface& current, Points& result, Mode mode = Mode::Follow) const;
+	Status Follow(const Surface& current, Points& result, Mode mode = Mode::Follow);
 	// Fit samples once, then apply the common transform to any rest region.
-	Status Rigid(const Surface& current, MeshAnalysis::SimilarityTransform& transform) const;
+	Status Rigid(const Surface& current, MeshAnalysis::SimilarityTransform& transform);
 	const Points& Rest() const { return samples; }
 };
 
@@ -61,27 +73,32 @@ struct Diagnostics {
 };
 class Lattice {
 	struct Sample {
-		size_t first;
+		uint32_t first, vertex;
 		std::array<float, 8> weights;
 	};
 	Grid grid;
-	Points target, original, controls;
+	Points target, original, controls, displacement, scratch, edits;
+	size_t changed = 0;
+	std::optional<Diagnostics> diagnostics;
+	void SetPoint(size_t i, const Vector3& point);
+	size_t Offset(int u, int v, int w) const { return u + grid.count[0] * (v + grid.count[1] * w); }
 	std::array<size_t, 8> corners{};
 	std::vector<Sample> cache;
 
 public:
 	// Explicit reconstruction replaces placement, target, cache and all edits together.
 	Status ResetGrid(const Grid& placement, const Points& rest);
-	void ResetEdits() { controls = original; }
+	void ResetEdits();
 	const Points& Original() const { return original; }
 	const Points& Controls() const { return controls; }
 	const Points& Rest() const { return target; }
 	// U varies fastest. Controls, pivot and edits use lattice-local length units.
-	size_t Index(int u, int v, int w) const { return u + grid.count[0] * (v + grid.count[1] * w); }
+	// Invalid coordinates return the one-past-end sentinel rejected by Edit.
+	size_t Index(int u, int v, int w) const;
 	Status Edit(const std::vector<size_t>& selected, const Vector3& translation, const Matrix3& linear = {}, const Vector3& pivot = {});
 	Status SetControls(const Points& positions);
-	Status Evaluate(Points& result, float strength = 1) const;
-	Diagnostics Inspect() const;
+	Status Evaluate(Points& result, float strength = 1);
+	Diagnostics Inspect();
 };
 
 // Evaluate the cage first. Pass Follow output or rigidly transformed rest points as goals.
