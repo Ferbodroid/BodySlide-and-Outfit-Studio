@@ -845,7 +845,7 @@ AABBTree::AABBTree(Vector3* vertices, Triangle* facets, const uint32_t nFacets, 
 	facetCount = nFacets;
 	vertexRef = vertices;
 	max_depth = maxDepth;
-	min_facets = minFacets;
+	min_facets = std::max(1u, minFacets);
 
 	std::vector<uint32_t> facetIndices(nFacets, 0);
 	for (uint32_t i = 0; i < nFacets; i++)
@@ -853,7 +853,7 @@ AABBTree::AABBTree(Vector3* vertices, Triangle* facets, const uint32_t nFacets, 
 
 	uint32_t start = 0;
 	uint32_t depth = 0;
-	root = std::make_unique<AABBTreeNode>(facetIndices, start, nFacets - 1, this, nullptr, depth);
+	root = std::make_unique<AABBTreeNode>(facetIndices, start, nFacets ? nFacets - 1 : 0, this, nullptr, depth);
 }
 
 uint32_t AABBTree::MinFacets() {
@@ -1080,7 +1080,11 @@ std::optional<AABBTree::RayHit> AABBTree::NearestRayHit(const Vector3& origin, c
 			Vec n{};
 			for (int i = 0; i < 3; i++) {
 				int j = (i + 1) % 3, k = (i + 2) % 3;
-				w[i] = u[j] * v[k] - u[k] * v[j];
+				// Round both products before subtraction. A fused multiply-subtract
+				// can give equal products a nonzero edge weight on a shared edge.
+				const volatile double left = u[j] * v[k];
+				const volatile double right = u[k] * v[j];
+				w[i] = left - right;
 				n[i] = b[j] * c[k] - b[k] * c[j];
 			}
 			if ((w[0] < 0 || w[1] < 0 || w[2] < 0) && (w[0] > 0 || w[1] > 0 || w[2] > 0))

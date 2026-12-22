@@ -150,11 +150,78 @@ TEST_CASE("Closed edges, boundary starts and invalid rays", "[ray]") {
 			REQUIRE_FALSE(tree.NearestRayHit({bad, 0, 0}, d, {}));
 			REQUIRE_FALSE(tree.NearestRayHit({}, {0, bad, 1}, {}));
 			Options opt;
+			opt.minDistance = bad;
+			REQUIRE_FALSE(tree.NearestRayHit({}, d, opt));
+			opt.minDistance = 0;
 			opt.maxDistance = bad;
 			REQUIRE_FALSE(tree.NearestRayHit({}, d, opt));
 		}
 		REQUIRE_FALSE(tree.NearestRayHit({}, d, {Direction::Both, Side::Front, 2, 1}));
 		REQUIRE_FALSE(tree.NearestRayHit({}, d, {Direction::Positive, Side::Front, -1, 1}));
+	}
+}
+
+TEST_CASE("Oblique ray on the closed diagonal survives FMA contraction", "[ray]") {
+	Points v = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}};
+	Faces f = {{0, 1, 2}};
+	const float z = 1e-12f;
+	Vector3 o{.5f, .5f, z}, d{1, 1, -2};
+	for (unsigned leaf : {2u, 1u}) {
+		CAPTURE(leaf);
+		AABBTree tree(v.data(), f.data(), 1, 100, leaf);
+		auto h = tree.NearestRayHit(o, d, {});
+		Compare(h, Exhaustive(v, f, o, d, {}));
+		REQUIRE(h);
+		REQUIRE(h->bary[1] == 0);
+		REQUIRE(std::abs(h->distance / (z * std::sqrt(6.) / 2) - 1) < 1e-15);
+		REQUIRE_FALSE(tree.NearestRayHit({.5f, std::nextafter(.5f, 1.f), z}, d, {}));
+		REQUIRE_FALSE(tree.NearestRayHit({.5f, .5f, -z}, d, {}));
+	}
+}
+
+TEST_CASE("Empty and tied centroid ranges terminate and refit", "[ray]") {
+	Vector3 o{}, d{0, 0, 1};
+	REQUIRE_FALSE(AABBTree().NearestRayHit(o, d, {}));
+	for (unsigned count : {0u, 1u, 2u, 4096u})
+		for (unsigned leaf : {0u, 1u, 8u})
+			for (unsigned depth : {0u, 100u}) {
+				CAPTURE(count, leaf, depth);
+				Points v = {{-1, -1, 2}, {1, -1, 2}, {0, 1, 2}, {0, 1, 2}};
+				Faces f(count, Triangle(0, 1, 2));
+				if (count > 2) {
+					v[3].x = 1e-6f;
+					f.back().p3 = 3;
+				}
+				AABBTree tree(v.data(), f.data(), count, depth, leaf);
+				for (float z : {2.f, 5.f, 1.f}) {
+					if (z != 2) {
+						for (auto& p : v)
+							p.z = z;
+						tree.Refit();
+					}
+					auto h = tree.NearestRayHit(o, d, {Direction::Positive, Side::TwoSided, z, z});
+					REQUIRE(h.has_value() == (count != 0));
+					if (h)
+						REQUIRE(h->facet == 0);
+					if (count && count >= leaf)
+						REQUIRE(tree.Center().z == z);
+					else
+						REQUIRE_FALSE(tree.IntersectRay(o, d));
+				}
+			}
+}
+
+TEST_CASE("Nearly parallel rays and nonuniform baked geometry", "[ray]") {
+	Faces f = {{0, 1, 2}};
+	for (float s : {1e-15f, 1.f, 1e15f}) {
+		Points v = {{0, 0, 0}, {4 * s, 0, 0}, {0, 2 * s, 0}};
+		AABBTree tree(v.data(), f.data(), 1, 100, 1);
+		auto h = tree.NearestRayHit({0, s / 2, s * 0x1p-30f}, {1, -0.f, -0x1p-30f}, {});
+		REQUIRE(h);
+		REQUIRE(h->normal.z == 1);
+		REQUIRE(std::abs(h->distance / s - 1) < 1e-14);
+		REQUIRE(h->bary[1] == .25);
+		REQUIRE(h->bary[2] == .25);
 	}
 }
 
@@ -175,7 +242,7 @@ TEST_CASE("Model-space winding and scaled distances", "[ray]") {
 	Faces f = {{0, 1, 2}};
 	for (float scale : {.01f, 1.f, 100.f})
 		for (float mirror : {-1.f, 1.f}) {
-			auto model = [&](Vector3 p) { return Vector3{2 + scale * p.z, 3 + mirror * scale * p.x, 4 + scale * p.y}; };
+			auto model = [&](Vector3 p) { return Vector3{2 + scale * p.z, 3 + mirror * 2 * scale * p.x, 4 + scale * p.y / 2}; };
 			Points v = {model({-1, -1, 1}), model({1, -1, 1}), model({0, 1, 1})};
 			AABBTree tree(v.data(), f.data(), 1, 100, 1);
 			auto o = model({});
@@ -220,8 +287,17 @@ TEST_CASE("Seed 645 differential ray corpus", "[ray]") {
 		auto end = Clock::now();
 		fast += mid - start;
 		slow += end - mid;
-		if (h)
+		if (h) {
 			hits++;
+			REQUIRE(std::abs(h->normal.length2() - 1) < 1e-6f);
+			const auto& tri = f[h->facet];
+			for (int axis = 0; axis < 3; axis++) {
+				double point = 0;
+				for (int j = 0; j < 3; j++)
+					point += h->bary[j] * v[tri[j]][axis];
+				REQUIRE(std::abs(point - h->point[axis]) < 1e-6);
+			}
+		}
 		Compare(h, ref);
 	}
 	std::cout << "hits " << hits << " BVH ms " << std::chrono::duration<double, std::milli>(fast).count() << " oracle ms "
