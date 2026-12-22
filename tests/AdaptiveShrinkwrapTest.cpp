@@ -3,6 +3,7 @@ BodySlide and Outfit Studio
 See the included LICENSE file
 */
 
+#include "components/AdaptiveShrinkwrap.h"
 #include "components/SurfaceFit.h"
 #include "utils/AABBTree.h"
 #include <algorithm>
@@ -10,6 +11,7 @@ See the included LICENSE file
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <string>
 
 namespace {
 using namespace nifly;
@@ -252,5 +254,90 @@ TEST_CASE("Thick strap comparison with one and two attached ends", "[shrinkwrap]
 						  << fit.maxStrain << " " << fit.strainedEdges << " " << fit.relaxed;
 			Measure(output, surface, frames, pins, method);
 		}
+	}
+}
+
+TEST_CASE("Attachment and cage on the original thick strap", "[shrinkwrap][lattice]") {
+	using namespace AdaptiveShrinkwrap;
+	using Clock = std::chrono::steady_clock;
+	Surface garment{42, {{-6, -3, 0}, {6, -3, 0}, {6, 3, 0}, {-6, 3, 0}}, {{0, 1, 2}, {0, 2, 3}}};
+	Attachments attachments;
+	REQUIRE(attachments.BindClosest(garment, rest, 3));
+	Grid grid;
+	grid.count = {3, 2, 2};
+	grid.center = {0, 0, 1};
+	grid.dimensions = {8, 2, 2};
+	Lattice cage;
+	REQUIRE(cage.ResetGrid(grid, rest));
+	for (char scenario : std::string("ABCDE")) {
+		CAPTURE(scenario);
+		auto current = garment;
+		cage.ResetEdits();
+		std::vector<float> weights(rest.size(), 0);
+		for (size_t i = 0; i < rest.size(); ++i)
+			if (rest[i].x == -4 || (scenario >= 'C' && rest[i].x == 4))
+				weights[i] = 1;
+		auto move = [](Vector3 v) { return Vector3(1.1f * v.x + .2f * v.y + 1, 2 - v.z, 3 + v.y); };
+		if (scenario == 'B')
+			for (auto& v : current.vertices)
+				v = move(v);
+		if (scenario == 'D') {
+			float c = std::cos(.6f), s = std::sin(.6f);
+			REQUIRE(cage.Edit({1, 4, 7, 10}, {}, Matrix3(1, 0, 0, 0, c, -s, 0, s, c)));
+		}
+		else if (scenario == 'E') {
+			REQUIRE(cage.Edit({2, 5, 8, 11}, {-4, 0, 0}));
+			REQUIRE(cage.Inspect().collapsed == 1);
+			REQUIRE(cage.Edit({2, 5, 8, 11}, {-1, 0, 0}));
+		}
+		else {
+			REQUIRE(cage.Edit({1, 4, 7, 10}, {0, 0, .7f}));
+			REQUIRE(cage.Edit({2, 5, 8, 11}, {0, 0, .4f}));
+		}
+		auto diag = cage.Inspect();
+		REQUIRE(diag.inverted == size_t(scenario == 'E'));
+		Points goals, out, snap;
+		REQUIRE(attachments.Follow(current, snap, Mode::Snap));
+		auto evaluate = [&] { return cage.Evaluate(out) && attachments.Follow(current, goals) && Blend(out, goals, weights); };
+		REQUIRE(evaluate());
+		auto first = out;
+		auto start = Clock::now();
+		for (int i = 0; i < 100; ++i)
+			if (!evaluate())
+				FAIL("Invalid preview");
+		auto us = std::chrono::duration<double, std::micro>(Clock::now() - start).count() / 100;
+		float position = 0, offset = 0, drift = 0, width = 0, thick = 0, repeat = 0;
+		for (size_t i = 0; i < rest.size(); ++i) {
+			repeat = std::max(repeat, out[i].DistanceTo(first[i]));
+			if (!weights[i])
+				continue;
+			auto expected = scenario == 'B' ? move(rest[i]) : rest[i];
+			position = std::max(position, out[i].DistanceTo(expected));
+			offset = std::max(offset, std::abs(out[i].DistanceTo(snap[i]) - rest[i].z));
+			drift = std::max(drift, out[i].DistanceTo(goals[i]));
+		}
+		for (size_t i = 0; i < 72; i += 8) {
+			width = std::max(width, std::abs(out[i].DistanceTo(out[i + 2]) / 2 - 1));
+			thick = std::max(thick, std::abs((out[i].DistanceTo(out[i + 7]) + out[i + 2].DistanceTo(out[i + 3])) / .4f - 1));
+		}
+		float strain = PathLength(out) / PathLength(rest) - 1;
+		if (scenario == 'D')
+			REQUIRE(out[32].DistanceTo(rest[32]) > .4f);
+		if (scenario == 'A')
+			REQUIRE(std::abs(out[64].z - rest[64].z - .4f) < 1e-5f);
+		if (scenario == 'C')
+			REQUIRE(std::abs(out[33].z - rest[33].z - .7f) < 1e-5f);
+		cage.ResetEdits();
+		REQUIRE(cage.Evaluate(out));
+		float reset = 0;
+		for (size_t i = 0; i < out.size(); ++i)
+			reset = std::max(reset, out[i].DistanceTo(rest[i]));
+		std::cout << "strap " << scenario << " " << position << " " << offset << " " << drift << " " << repeat << " " << reset << " " << 100 * width << " " << 100 * thick << " "
+				  << 100 * strain << " " << diag.inverted << " " << us << '\n';
+		REQUIRE(position < 1e-5f);
+		REQUIRE(offset < 1e-5f);
+		REQUIRE(drift == 0);
+		REQUIRE(repeat == 0);
+		REQUIRE(reset == 0);
 	}
 }
