@@ -22,16 +22,18 @@ struct PathOptions {
 	Vector3 axis{0, 0, -1};
 	Matrix3 cageRotation;
 	AABBTree::RayOptions ray;
-	float offset = 0, alignment = 0, twist = 1, tolerance = .001f;
+	float offset = 0, alignment = 0, twist = 1, strainTolerance = .001f, distanceTolerance = .001f;
 	unsigned iterations = 16;
 	bool clearance = false;
 	float radius = 1;
 };
 struct PathReport {
 	unsigned iterations = 0;
-	float strain = 0, maxStretch = 0, projectionError = 0, shapeConflict = 0, minGap = std::numeric_limits<float>::infinity();
+	// goalError is distance to the blended contact goal, not surface clearance.
+	float strain = 0, maxStretch = 0, goalError = 0, shapeConflict = 0, minGap = std::numeric_limits<float>::infinity();
 	size_t penetrations = 0, ambiguous = 0, contacts = 0, clear = 0, orientationConflicts = 0;
-	bool unresolved = false;
+	size_t distortedFaces = 0;
+	bool clearanceChecked = false, unresolved = false;
 };
 
 // Own the BVH inputs. Rebuild explicitly when the projection mesh changes.
@@ -56,6 +58,7 @@ class SectionPath {
 	std::vector<Station> stations;
 	Points local, path, scratch;
 	Faces triangles;
+	std::vector<float> restArea;
 	Status Project(const ProjectionSurface& body, const PathOptions& options, const Points& normals, size_t i);
 	Status Relax(const PathOptions& options, PathReport& report);
 	void Inspect(const ProjectionSurface& body, const PathOptions& options, PathReport& report) const;

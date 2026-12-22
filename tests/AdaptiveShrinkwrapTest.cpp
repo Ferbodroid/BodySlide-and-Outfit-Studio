@@ -13,6 +13,7 @@ See the included LICENSE file
 #include <cmath>
 #include <iostream>
 #include <string>
+#include <utility>
 
 namespace {
 using namespace nifly;
@@ -653,7 +654,7 @@ TEST_CASE("Section path numerical preview and full clearance", "[.sectionperf]")
 			o.clearance = true;
 			time("complete", update);
 			std::cout << "residual " << m << " " << n << " " << report.maxStretch << " " << report.penetrations << " " << report.ambiguous << " " << report.iterations << " "
-					  << report.projectionError << " " << report.strain << " " << report.minGap << '\n';
+					  << report.goalError << " " << report.strain << " " << report.minGap << '\n';
 		}
 	}
 }
@@ -754,4 +755,257 @@ TEST_CASE("Interior clearance sample detects a ridge under a pinned triangle", "
 	REQUIRE(report.penetrations == 1);
 	REQUIRE(report.clear == 6);
 	REQUIRE(report.unresolved);
+}
+
+TEST_CASE("Free section members expose pin movement during relaxation", "[section]") {
+	using namespace AdaptiveShrinkwrap;
+	Points p;
+	std::vector<Section> sections;
+	for (size_t j = 0; j < 21; j += 3) {
+		sections.push_back({{j, j + 1, j + 2}, j, j + 1, j + 2});
+		for (float y : {0.f, -1.f, 1.f})
+			p.emplace_back(float(j / 3), y, 0);
+	}
+	SectionPath solver;
+	REQUIRE(solver.Prepare(p, {}, sections));
+	PathOptions o;
+	o.iterations = 1024;
+	Points out, goals = p;
+	PathReport r;
+	for (unsigned mask : {1u, 8u, 65u, 99u, 127u, 0u}) {
+		CAPTURE(mask);
+		std::vector<float> weights(p.size());
+		for (size_t i = 0; i < 7; ++i) {
+			if (mask & (1u << i))
+				weights[3 * i] = 1;
+			goals[3 * i].z = (i % 2 ? -.5f : .5f) * 20;
+		}
+		if (mask == 0) {
+			weights.assign(p.size(), 1);
+			goals = p;
+			goals.back().x += 2;
+		}
+		else if (mask == 1)
+			weights[3] = .5f;
+		REQUIRE(solver.Evaluate(p, goals, weights, nullptr, {}, o, out, r));
+		float peak = 0, length = 0;
+		for (size_t j = 0; j < p.size(); j += 3) {
+			if (weights[j] == 1) {
+				REQUIRE(out[j] == goals[j]);
+				if (mask)
+					REQUIRE(((out[j + 1] + out[j + 2]) * .5f).DistanceTo(goals[j]) < 1e-5f);
+			}
+			if (j) {
+				float d = out[j].DistanceTo(out[j - 3]);
+				length += d;
+				peak = std::max(peak, std::abs(d - 1));
+			}
+		}
+		REQUIRE(r.maxStretch == peak);
+		REQUIRE(std::abs(r.strain - (length / 6 - 1)) < 1e-5f);
+		if (mask == 99) {
+			REQUIRE(r.iterations == 1024);
+			REQUIRE(r.unresolved);
+		}
+		if (!mask) {
+			REQUIRE(out == goals);
+			REQUIRE(r.iterations == 0);
+			REQUIRE(r.unresolved);
+		}
+	}
+}
+
+TEST_CASE("Surface replacement, movement and projection failure preserve valid results", "[section]") {
+	using namespace AdaptiveShrinkwrap;
+	ProjectionSurface surface;
+	Surface ref{4, {{-3, -3, 0}, {5, -3, 0}, {-3, 5, 0}}, {{0, 1, 2}}};
+	Points p{{0, 0, 2}, {0, -1, 2}, {0, 1, 2}, {1, 0, 2}, {1, -1, 2}, {1, 1, 2}}, out, normals(2, {0, 0, -1});
+	SectionPath solver;
+	REQUIRE(solver.Prepare(p, {}, {{{0, 1, 2}, 0, 1, 2}, {{3, 4, 5}, 3, 4, 5}}));
+	PathReport r;
+	PathOptions o;
+	o.direction = Direction::Model;
+	auto run = [&] { return solver.Evaluate(p, {}, {}, &surface, normals, o, out, r); };
+	REQUIRE(surface.Reset(ref));
+	REQUIRE(run());
+	REQUIRE(out[0].z == 0);
+	REQUIRE_FALSE(r.clearanceChecked);
+	ref.vertices.push_back({5, 5, 0});
+	ref.faces.push_back({1, 3, 2});
+	for (auto& v : ref.vertices)
+		v.z = 1;
+	REQUIRE(surface.Reset(ref));
+	ProjectionSurface moved(std::move(surface));
+	REQUIRE(run().error == Error::MissingSurface);
+	REQUIRE(surface.Reset(ref));
+	surface = std::move(moved);
+	ref.faces.back().p1 = 99;
+	REQUIRE_FALSE(surface.Reset(ref));
+	o.clearance = true;
+	REQUIRE(run());
+	REQUIRE(out[0].z == 1);
+	REQUIRE(r.clearanceChecked);
+	auto saved = out;
+	auto contacts = r.contacts;
+	o.direction = static_cast<Direction>(99);
+	REQUIRE_FALSE(run());
+	o.direction = Direction::SourceNormal;
+	normals.back() = {};
+	REQUIRE_FALSE(run());
+	normals.back().x = std::numeric_limits<float>::infinity();
+	REQUIRE_FALSE(run());
+	o.direction = Direction::Nearest;
+	o.ray.side = AABBTree::RaySide::Back;
+	REQUIRE(run().error == Error::Miss);
+	o.ray.side = AABBTree::RaySide::Front;
+	o.ray.maxDistance = .99;
+	REQUIRE(run().error == Error::Miss);
+	REQUIRE(out == saved);
+	REQUIRE(r.contacts == contacts);
+	o.ray.maxDistance = 1.01;
+	REQUIRE(run());
+}
+
+TEST_CASE("Transport without twist ignores subsequent collapsed landmarks and reports a folded strip", "[section]") {
+	using namespace AdaptiveShrinkwrap;
+	Points p{{0, 0, 0}, {0, -1, 0}, {0, 1, 0}, {1, 0, 1}, {1, 0, 0}, {1, -1, 0}, {1, 1, 0}}, guide = p, out;
+	SectionPath solver;
+	REQUIRE(solver.Prepare(p, {{0, 3, 5}}, {{{0, 1, 2, 3}, 0, 1, 2}, {{4, 5, 6}, 4, 5, 6}}));
+	PathReport r;
+	PathOptions o;
+	auto run = [&] { return solver.Evaluate(guide, {}, {}, nullptr, {}, o, out, r); };
+	guide[6] = guide[5];
+	o.twist = 0;
+	REQUIRE(run());
+	REQUIRE(out == p);
+	o.twist = .5f;
+	REQUIRE_FALSE(run());
+	guide = p;
+	guide[1] = {0, 0, -1};
+	guide[2] = {0, 0, 1};
+	o.twist = 1;
+	REQUIRE(run());
+	REQUIRE(out[3] == out[5]);
+	REQUIRE(r.distortedFaces == 1);
+	REQUIRE(r.unresolved);
+	REQUIRE(r.maxStretch == 0);
+}
+
+TEST_CASE("Distance tolerance scales independently from strain", "[section]") {
+	using namespace AdaptiveShrinkwrap;
+	for (float scale : {.01f, 1.f, 100.f}) {
+		Points p{{0, 0, 0}, {0, -1, 0}, {0, 1, 0}, {1, 0, 0}, {1, -1, 0}, {1, 1, 0}};
+		for (auto& v : p)
+			v *= scale;
+		SectionPath solver;
+		REQUIRE(solver.Prepare(p, {}, {{{0, 1, 2}, 0, 1, 2}, {{3, 4, 5}, 3, 4, 5}}));
+		auto guide = p;
+		for (size_t j = 3; j < 6; ++j)
+			guide[j].x += scale * .01f;
+		PathOptions o;
+		o.distanceTolerance = scale * .001f;
+		PathReport r;
+		Points out;
+		REQUIRE(solver.Evaluate(guide, {}, {}, nullptr, {}, o, out, r));
+		REQUIRE(r.maxStretch < 1e-5f);
+		REQUIRE(std::abs(r.goalError / scale - .005f) < 1e-5f);
+		REQUIRE(r.unresolved);
+	}
+}
+
+TEST_CASE("Irregular sections preserve residuals and expose transition strain", "[section]") {
+	using namespace AdaptiveShrinkwrap;
+	Points restPath;
+	Faces faces;
+	std::vector<Section> sections;
+	for (float x : {0.f, .7f, 2.f, 2.9f, 4.5f}) {
+		size_t j = restPath.size();
+		if (j) {
+			size_t a = sections.back().contact;
+			for (int k = 1; k < 4; ++k) {
+				faces.emplace_back(a + k, j + k, j + k + 1);
+				faces.emplace_back(a + k, j + k + 1, a + k + 1);
+			}
+		}
+		Section s{{j, j + 1, j + 2, j + 3, j + 4}, j, j + 1, j + 4};
+		for (auto offset : Points{{}, {0, -.6f, 0}, {.18f, -.23f, .13f}, {-.16f, .1f, .4f}, {0, .45f, 0}})
+			restPath.push_back(Vector3(x, 0, 0) + offset);
+		if (sections.size() % 2) {
+			s.members.push_back(j + 5);
+			restPath.emplace_back(x + .21f, .28f, .19f);
+		}
+		sections.push_back(s);
+	}
+	SectionPath solver;
+	REQUIRE(solver.Prepare(restPath, faces, sections));
+	for (int mode = 0; mode < 5; ++mode) {
+		auto guide = restPath;
+		Matrix3 turn(0, 0, 1, 1, 0, 0, 0, 1, 0);
+		for (auto& p : guide) {
+			if (mode == 2 || mode == 3)
+				p = turn * p;
+			if (mode == 1 || mode == 3)
+				p += Vector3(2, 3, -1);
+		}
+		Points goals = guide, out;
+		std::vector<float> weights(guide.size());
+		if (mode == 4)
+			for (auto& s : sections) {
+				auto j = s.contact;
+				float x = guide[j].x;
+				for (auto k : s.members) {
+					auto d = guide[k] - guide[j];
+					guide[k] = {x, .45f * std::sin(1.2f * x) + d.y * std::cos(.55f * x), .4f * std::cos(x) + d.y * std::sin(.55f * x)};
+				}
+				if (j == 0 || j == sections.back().contact) {
+					weights[j] = 1;
+					goals[j] = guide[j] + Vector3(0, j ? .2f : -.15f, 0);
+				}
+			}
+		PathReport report;
+		REQUIRE(solver.Evaluate(guide, goals, weights, nullptr, {}, {}, out, report));
+		float profile = 0, residual = 0, edge = 0, area = 0, error = 0;
+		int flips = 0, collapsed = 0;
+		for (size_t i = 0; i < sections.size(); ++i) {
+			auto& s = sections[i];
+			auto j = s.contact;
+			if (weights[j])
+				REQUIRE(out[j] == goals[j]);
+			auto axis = [&](size_t k) { return out[sections[k].contact]; };
+			auto a = i ? axis(i) - axis(i - 1) : axis(1) - axis(0);
+			auto b = i + 1 < sections.size() ? axis(i + 1) - axis(i) : a;
+			auto t = a / a.length() + b / b.length();
+			t = t / t.length();
+			for (auto u : s.members) {
+				error = std::max(error, out[u].DistanceTo(guide[u]));
+				residual = std::max(residual, std::abs((out[u] - out[j]).dot(t) - (restPath[u].x - restPath[j].x)));
+				for (auto v : s.members)
+					profile = std::max(profile, std::abs(out[u].DistanceTo(out[v]) - restPath[u].DistanceTo(restPath[v])));
+			}
+		}
+		for (auto f : faces) {
+			auto normal = [&](const Points& p) { return (p[f.p2] - p[f.p1]).cross(p[f.p3] - p[f.p1]); };
+			auto n = normal(restPath), m = normal(out);
+			if (mode == 2 || mode == 3)
+				n = turn * n;
+			area = std::max(area, std::abs(m.length() / n.length() - 1));
+			flips += n.dot(m) < 0;
+			collapsed += m.length() < 1e-6f;
+			for (int k = 0; k < 3; k++) {
+				auto u = f[k], v = f[(k + 1) % 3];
+				edge = std::max(edge, std::abs(out[u].DistanceTo(out[v]) / restPath[u].DistanceTo(restPath[v]) - 1));
+			}
+		}
+		std::cout << "irregular " << mode << " " << profile << " " << residual << " " << edge << " " << area << " " << flips << " " << collapsed << " " << error << " "
+				  << report.orientationConflicts << '\n';
+		REQUIRE(profile < 2e-6f);
+		REQUIRE(residual < 2e-6f);
+		REQUIRE(collapsed == 0);
+		if (mode < 4) {
+			REQUIRE(error < 2e-6f);
+			REQUIRE(edge < 2e-6f);
+			REQUIRE(area < 2e-6f);
+			REQUIRE(flips == 0);
+		}
+	}
 }

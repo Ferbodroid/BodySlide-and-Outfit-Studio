@@ -48,6 +48,9 @@ float Angle(const Vector3& a, const Vector3& b, const Vector3& t) {
 Vector3 Roll(const Vector3& w, const Vector3& t, float angle) {
 	return w * std::cos(angle) + t.cross(w) * std::sin(angle);
 }
+float TwiceArea(const Points& points, const nifly::Triangle& f) {
+	return (points[f.p2] - points[f.p1]).cross(points[f.p3] - points[f.p1]).length();
+}
 bool InRange(const nifly::Triangle& f, size_t n) {
 	return std::max({f.p1, f.p2, f.p3}) < n;
 }
@@ -68,10 +71,14 @@ Status ProjectionSurface::Reset(Surface surface) {
 		if (!Unit(n))
 			return {Error::Degenerate, i};
 	}
-	mesh = std::move(surface);
-	auto count = uint32_t(mesh.faces.size());
-	tree = std::make_unique<AABBTree>(mesh.vertices.data(), mesh.faces.data(), count, 100, std::min(count, 2u));
-	AABBTree::BuildTriangleDistanceData(mesh.vertices.data(), mesh.faces.data(), count, distances);
+	// Build against the incoming buffers. Vector swaps keep the BVH pointers valid.
+	auto count = uint32_t(surface.faces.size());
+	auto replacement = std::make_unique<AABBTree>(surface.vertices.data(), surface.faces.data(), count, 100, std::min(count, 2u));
+	std::vector<AABBTriangleDistanceData> data;
+	AABBTree::BuildTriangleDistanceData(surface.vertices.data(), surface.faces.data(), count, data);
+	std::swap(mesh, surface);
+	tree.swap(replacement);
+	distances.swap(data);
 	return {};
 }
 bool ProjectionSurface::Closest(Vector3 p, float radius, Vector3& point, Vector3& normal) const {
@@ -90,6 +97,13 @@ Status SectionPath::Prepare(const Points& rest, Faces faces, std::vector<Section
 			return {Error::Facet, i};
 	SectionPath next;
 	next.triangles = std::move(faces);
+	next.restArea.reserve(next.triangles.size());
+	for (auto f : next.triangles) {
+		float area = TwiceArea(rest, f);
+		if (!std::isfinite(area))
+			return {Error::Nonfinite, next.restArea.size()};
+		next.restArea.push_back(area);
+	}
 	next.local.resize(rest.size());
 	next.stations.resize(sections.size());
 	std::vector<size_t> owner(rest.size(), sections.size());
@@ -148,7 +162,9 @@ Status SectionPath::Project(const ProjectionSurface& body, const PathOptions& o,
 	}
 	if (o.direction == Direction::Nearest) {
 		auto delta = path[i] - point;
-		if (delta.length() < o.ray.minDistance || (o.ray.side == AABBTree::RaySide::Front && delta.dot(d) < 0) || (o.ray.side == AABBTree::RaySide::Back && delta.dot(d) > 0))
+		float distance = delta.length();
+		if (!std::isfinite(distance) || distance > o.ray.maxDistance || distance < o.ray.minDistance || (o.ray.side == AABBTree::RaySide::Front && delta.dot(d) < 0)
+			|| (o.ray.side == AABBTree::RaySide::Back && delta.dot(d) > 0))
 			return {Error::Miss, i};
 	}
 	else {
@@ -196,10 +212,14 @@ Status SectionPath::Relax(const PathOptions& o, PathReport& r) {
 					distance += stations[std::max(i, i - sign)].spacing;
 					if (distance >= 4 * length)
 						break;
+
 					path[i] += shift * ((1 - distance / (4 * length)) * (1 - stations[i].weight));
 				}
 			}
 		}
+	// With one fixed end, finish each sweep pair moving away from it.
+	bool startBackward = stations.front().weight == 1 && stations.back().weight != 1;
+	bool fixed = std::all_of(stations.begin(), stations.end(), [](const Station& s) { return s.weight == 1; });
 	for (unsigned pass = 0;; ++pass) {
 		float length = 0, rest = 0;
 		r.maxStretch = 0;
@@ -215,16 +235,21 @@ Status SectionPath::Relax(const PathOptions& o, PathReport& r) {
 		if (!std::isfinite(r.strain) || !std::isfinite(r.maxStretch))
 			return {Error::Nonfinite};
 		r.iterations = pass;
-		if (pass == o.iterations || r.maxStretch <= o.tolerance)
+		if (fixed || pass == o.iterations || r.maxStretch <= o.strainTolerance)
 			return {};
 		// Alternate sweep direction. A weak tether retains the projected guide.
 		for (size_t i = 0; i < path.size(); ++i) {
+			// Do not pull a tapered pin transition back into the original jump.
+			if (stations[i].weight == 1)
+				continue;
 			auto delta = stations[i].goal - path[i];
 			float spacing = stations[std::max(i, size_t(1))].spacing;
-			path[i] += delta * (.02f * spacing / std::max(spacing, delta.length()));
+			// Cap the pull near a pin and let it decay beyond one rest spacing.
+			float ratio = spacing / std::max(spacing, delta.length());
+			path[i] += delta * (.02f * ratio * ratio);
 		}
 		for (size_t j = 1; j < path.size(); ++j) {
-			size_t i = pass % 2 ? path.size() - j : j;
+			size_t i = (pass % 2 != startBackward) ? path.size() - j : j;
 			auto edge = path[i] - path[i - 1];
 			float a = 1 - stations[i - 1].weight, b = 1 - stations[i].weight;
 			if (a + b == 0)
@@ -233,8 +258,10 @@ Status SectionPath::Relax(const PathOptions& o, PathReport& r) {
 			if (!(d > 0))
 				return {Error::Path, i};
 			auto correction = edge * ((1 - stations[i].spacing / d) / (a + b));
-			path[i - 1] += correction * a;
-			path[i] -= correction * b;
+			if (a > 0)
+				path[i - 1] += correction * a;
+			if (b > 0)
+				path[i] -= correction * b;
 		}
 	}
 }
@@ -253,9 +280,9 @@ void SectionPath::Inspect(const ProjectionSurface& body, const PathOptions& o, P
 			return;
 		}
 		r.minGap = std::min(r.minGap, gap);
-		if (gap < -o.tolerance)
+		if (gap < -o.distanceTolerance)
 			++r.penetrations;
-		else if (std::abs(gap) <= o.tolerance)
+		else if (std::abs(gap) <= o.distanceTolerance)
 			++r.contacts;
 		else
 			++r.clear;
@@ -277,6 +304,9 @@ Status SectionPath::Evaluate(const Points& guide,
 	if (stations.empty() || guide.size() != local.size() || (!weights.empty() && (weights.size() != guide.size() || goals.size() != guide.size()))
 		|| (o.direction == Direction::SourceNormal && normals.size() != stations.size()))
 		return {Error::Count};
+	if (o.direction > Direction::Nearest || o.direction < Direction::None || o.ray.side < AABBTree::RaySide::TwoSided || o.ray.side > AABBTree::RaySide::Back
+		|| o.ray.direction < AABBTree::RayDirection::Positive || o.ray.direction > AABBTree::RayDirection::Both)
+		return {Error::Configuration};
 	if (o.direction == Direction::Lattice) {
 		for (int i = 0; i < 3; ++i)
 			for (int j = 0; j <= i; ++j)
@@ -287,8 +317,9 @@ Status SectionPath::Evaluate(const Points& guide,
 	}
 	if ((o.direction != Direction::None || o.clearance) && (!body || !body->tree))
 		return {Error::MissingSurface};
-	if (!(o.tolerance > 0 && std::isfinite(o.tolerance) && o.alignment >= 0 && o.alignment <= 1 && o.twist >= 0 && o.twist <= 1 && o.radius > 0 && std::isfinite(o.radius)
-		  && std::isfinite(o.offset) && o.ray.minDistance >= 0 && o.ray.maxDistance >= o.ray.minDistance && std::isfinite(o.ray.maxDistance))
+	if (!(o.strainTolerance > 0 && std::isfinite(o.strainTolerance) && o.distanceTolerance > 0 && std::isfinite(o.distanceTolerance) && o.alignment >= 0 && o.alignment <= 1
+		  && o.twist >= 0 && o.twist <= 1 && o.radius > 0 && std::isfinite(o.radius) && std::isfinite(o.offset) && o.ray.minDistance >= 0 && o.ray.maxDistance >= o.ray.minDistance
+		  && std::isfinite(o.ray.maxDistance))
 		|| o.iterations > 1024)
 		return {Error::Configuration};
 	auto weight = [&](size_t j) { return weights.empty() ? 0.f : weights[j]; };
@@ -308,6 +339,7 @@ Status SectionPath::Evaluate(const Points& guide,
 		auto& s = stations[i];
 		auto j = s.section.contact;
 		s.weight = weight(j);
+
 		path[i] = guide[j];
 		s.normal = {};
 		if (s.weight == 1)
@@ -333,22 +365,28 @@ Status SectionPath::Evaluate(const Points& guide,
 		const auto& section = s.section;
 		auto& t = s.tangent;
 		auto landmark = [&](size_t j) { return weight(j) == 1 ? goals[j] : guide[j]; };
-		Vector3 w = landmark(section.right) - landmark(section.left);
-		if (!Tangent(path, i, t) || !Transverse(w, t) || (i && t.dot(stations[i - 1].tangent) <= -0.999999f))
+		Vector3 w;
+		if (!Tangent(path, i, t) || (i && t.dot(stations[i - 1].tangent) <= -0.999999f))
 			return {Error::Path, i};
-		s.width = w;
+		if (!i || o.twist > 0) {
+			w = landmark(section.right) - landmark(section.left);
+			if (!Transverse(w, t))
+				return {Error::Path, i};
+			s.width = w;
+		}
 		if (i && o.twist != 1) {
 			auto& prev = stations[i - 1];
 			s.width = previousWidth;
-			if (!Transport(s.width, prev.tangent, t) || !Transport(previousGuide, prev.tangent, t))
+			if (!Transport(s.width, prev.tangent, t) || (o.twist > 0 && !Transport(previousGuide, prev.tangent, t)))
 				return {Error::Path, i};
 			if (o.twist > 0 && o.twist < 1 && previousGuide.dot(w) < -.999999f)
 				return {Error::Path, i};
-			s.width = Roll(s.width, t, Angle(previousGuide, w, t) * o.twist);
+			if (o.twist > 0)
+				s.width = Roll(s.width, t, Angle(previousGuide, w, t) * o.twist);
 		}
 		previousGuide = w;
 		previousWidth = s.width;
-		if (o.alignment > 0 && !s.normal.IsZero()) {
+		if (o.alignment > 0 && s.weight < 1) {
 			auto n = s.normal;
 			if (!Transverse(n, t) || n.dot(t.cross(s.width)) < -.95f)
 				++r.orientationConflicts;
@@ -360,27 +398,38 @@ Status SectionPath::Evaluate(const Points& guide,
 		if (i && s.width.dot(stations[i - 1].width) < 0)
 			++r.orientationConflicts;
 		Matrix3 frame = Matrix3(t, s.width, t.cross(s.width)).Transpose();
-		r.projectionError = std::max(r.projectionError, path[i].DistanceTo(s.goal));
+		r.goalError = std::max(r.goalError, path[i].DistanceTo(s.goal));
 		for (auto j : section.members) {
 			auto p = path[i] + frame * local[j];
-			if (weight(j) == 1) {
+			float influence = weight(j);
+			if (influence == 1) {
 				r.shapeConflict = std::max(r.shapeConflict, p.DistanceTo(goals[j]));
 				p = goals[j];
 			}
-			else if (weight(j) > 0 && j != section.contact) {
-				r.shapeConflict = std::max(r.shapeConflict, p.DistanceTo(goals[j]) * weight(j));
-				p = p * (1 - weight(j)) + goals[j] * weight(j);
+			else if (influence > 0 && j != section.contact) {
+				r.shapeConflict = std::max(r.shapeConflict, p.DistanceTo(goals[j]) * influence);
+				p = p * (1 - influence) + goals[j] * influence;
 			}
 			if (!Valid(p))
 				return {Error::Nonfinite, j};
 			scratch[j] = p;
 		}
 	}
-	if (!std::isfinite(r.projectionError) || !std::isfinite(r.shapeConflict))
+	if (!std::isfinite(r.goalError) || !std::isfinite(r.shapeConflict))
 		return {Error::Nonfinite};
+	// A preserved section can still collapse the strip connecting it to its neighbor.
+	for (size_t i = 0; i < triangles.size(); ++i) {
+		float area = TwiceArea(scratch, triangles[i]);
+		if (!std::isfinite(area))
+			return {Error::Nonfinite, i};
+		if (area <= restArea[i] * .01f || area >= restArea[i] * 100)
+			++r.distortedFaces;
+	}
+	r.clearanceChecked = o.clearance;
 	if (o.clearance)
 		Inspect(*body, o, r);
-	r.unresolved = r.maxStretch > o.tolerance || r.projectionError > o.tolerance || r.shapeConflict > o.tolerance || r.penetrations || r.ambiguous || r.orientationConflicts;
+	r.unresolved = r.distortedFaces || r.maxStretch > o.strainTolerance || r.goalError > o.distanceTolerance || r.shapeConflict > o.distanceTolerance || r.penetrations
+				   || r.ambiguous || r.orientationConflicts;
 	result.swap(scratch);
 	report = r;
 	return {};
