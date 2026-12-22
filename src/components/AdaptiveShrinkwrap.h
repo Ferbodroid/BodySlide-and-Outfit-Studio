@@ -24,7 +24,7 @@ struct Surface {
 	Points vertices;
 	Faces faces;
 };
-enum class Error { None, MissingSurface, Topology, Facet, Barycentric, Degenerate, Nonfinite, Weight, Count, Unbound, Configuration };
+enum class Error { None, MissingSurface, Topology, Facet, Barycentric, Degenerate, Nonfinite, Weight, Count, Unbound, Configuration, Membership, Path, Miss };
 struct Status {
 	Error error = Error::None;
 	size_t index = 0;

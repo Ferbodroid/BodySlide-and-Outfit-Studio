@@ -687,6 +687,7 @@ if(BSOS_BUILD_TESTS)
 		tests/AABBTreeRayTest.cpp
 		tests/DeformationTest.cpp
 		src/components/AdaptiveShrinkwrap.cpp
+		src/components/SectionPath.cpp
 		tests/AdaptiveShrinkwrapTest.cpp
 		tests/SurfaceFitTest.cpp
 		tests/TextureConvertTest.cpp
