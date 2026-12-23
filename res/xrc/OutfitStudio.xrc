@@ -2632,6 +2632,10 @@
 				<help>Turn the shape into the reference shape of the project.</help>
 			</object>
 			<object class="separator" />
+			<object class="wxMenuItem" name="adaptiveShrinkwrap">
+				<label>Adaptive Shrinkwrap...</label>
+				<help>Deform the active base shape with a lattice, attachments and optional section projection.</help>
+			</object>
 			<object class="wxMenuItem" name="moveShape">
 				<label>Move...</label>
 				<help>Apply an offset adjustment to the mesh vertices. This permanently moves vertices.</help>

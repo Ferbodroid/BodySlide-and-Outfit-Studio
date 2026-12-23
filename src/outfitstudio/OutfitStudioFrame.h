@@ -687,6 +687,7 @@ private:
 
 	void OnEnterClose(wxKeyEvent& event);
 
+	void OnAdaptiveShrinkwrap(wxCommandEvent& event);
 	void OnMoveShape(wxCommandEvent& event);
 	void OnScaleShape(wxCommandEvent& event);
 	void OnRotateShape(wxCommandEvent& event);

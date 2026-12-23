@@ -1,0 +1,171 @@
+/*
+BodySlide and Outfit Studio
+See the included LICENSE file
+*/
+#include "components/ShrinkwrapSession.h"
+#include "components/Mesh.h"
+#include "components/TweakBrush.h"
+#include "components/UndoHistory.h"
+#include "components/UndoState.h"
+#include <catch2/catch_test_macros.hpp>
+
+namespace {
+using namespace AdaptiveShrinkwrap;
+const Points band{{-1, -.5f, 0}, {-1, .5f, 0}, {0, -.5f, 0}, {0, .5f, 0}, {1, -.5f, 0}, {1, .5f, 0}};
+const Faces faces{{0, 2, 1}, {2, 3, 1}, {2, 4, 3}, {4, 5, 3}};
+const Surface plane{2, {{-4, -4, -1}, {4, -4, -1}, {4, 4, -1}, {-4, 4, -1}}, {{0, 1, 2}, {0, 2, 3}}};
+
+TEST_CASE("Shrinkwrap previews isolate sections, pins and projection", "[shrinkwrap]") {
+	Session s;
+	REQUIRE(s.Place({}, band));
+	REQUIRE(s.Slice(faces, 0, 2, -1, 3));
+	REQUIRE_FALSE(s.Slice(faces, 0, 0, 1, 3));
+	REQUIRE_FALSE(s.Slice(faces, 0, 2, 1, 5));
+	REQUIRE(s.sections.size() == 3);
+	Region pin;
+	pin.indices = s.sections.front().members;
+	REQUIRE(s.Bind(pin, plane, 3));
+	s.regions.push_back(std::move(pin));
+	Surface ref = plane;
+	for (auto& p : ref.vertices)
+		p.z += .25f;
+	REQUIRE(s.Evaluate(Preview::Attached, 1, ref, nullptr, {}));
+	CHECK(s.Result()[0].z == .25f);
+	CHECK(s.Result()[2] == band[2]);
+	auto result = s.Result();
+	++ref.key;
+	REQUIRE_FALSE(s.Evaluate(Preview::Attached, 1, ref, nullptr, {}));
+	CHECK(s.Result() == result);
+	--ref.key;
+	ref.faces.pop_back();
+	REQUIRE_FALSE(s.Evaluate(Preview::Attached, 1, ref, nullptr, {}));
+	CHECK(s.Result() == result);
+	REQUIRE(s.Evaluate(Preview::Cage, 1, ref, nullptr, {}));
+	CHECK(s.Result() == band);
+	ProjectionSurface body;
+	auto lower = plane;
+	lower.key = 3;
+	REQUIRE(body.Reset(lower));
+	PathOptions o;
+	o.direction = Direction::Model;
+	REQUIRE(s.Evaluate(Preview::Sections, 1, plane, &body, o));
+	CHECK(s.Result()[0] == band[0]);
+	CHECK(s.Result()[1] == band[1]);
+	CHECK(s.Result()[4].z < 0);
+	result = s.Result();
+	o.axis.z = 1;
+	REQUIRE_FALSE(s.Evaluate(Preview::Sections, 1, plane, &body, o));
+	CHECK(s.Result() == result);
+	REQUIRE(s.Place({}, s.cage.Rest()));
+	CHECK(s.sections.empty());
+	CHECK(s.regions.size() == 1);
+	CHECK(s.Result() == band);
+}
+
+TEST_CASE("Shrinkwrap commit uses sparse absolute mesh states across transformed shapes", "[shrinkwrap]") {
+	Mesh mesh;
+	mesh.shapeName = "band";
+	mesh.nVerts = 7;
+	mesh.nTris = int(faces.size());
+	mesh.verts = std::make_unique<Vector3[]>(7);
+	mesh.tris = std::make_unique<nifly::Triangle[]>(faces.size());
+	std::copy(faces.begin(), faces.end(), mesh.tris.get());
+	mesh.SetXformMeshToModel({{2, 3, 4}, Matrix3(0, -1, 0, 1, 0, 0, 0, 0, 1), 2});
+	for (int i = 0; i < 6; ++i)
+		mesh.verts[i] = mesh.TransformPosModelToMesh(band[i]);
+	mesh.verts[6] = mesh.verts[0];
+	auto original = ReadMesh(mesh, 1);
+	UndoHistory history;
+	Session s;
+	REQUIRE(s.Place({}, original.vertices));
+	REQUIRE(s.cage.Edit({0, 2, 4, 6}, {0, 0, .25f}));
+	REQUIRE(s.Evaluate(Preview::Cage, 1, {}, nullptr, {}));
+	auto result = s.Result();
+	for (int i = 0; i < 10; ++i) {
+		REQUIRE(s.Evaluate(Preview::Cage, 1, {}, nullptr, {}));
+		CHECK(s.Result() == result);
+	}
+	CHECK(ReadMesh(mesh, 1).vertices == original.vertices);
+	CHECK_FALSE(history.CanUndo());
+	s.cage.ResetEdits();
+	REQUIRE(s.Evaluate(Preview::Cage, 1, {}, nullptr, {}));
+	UndoStateShape empty;
+	REQUIRE(s.Changes(mesh, faces, empty));
+	CHECK(empty.pointStartState.empty());
+	REQUIRE(s.cage.Edit({0, 2, 4, 6}, {0, 0, .25f}));
+	REQUIRE(s.Evaluate(Preview::Cage, 1, {}, nullptr, {}));
+	REQUIRE_FALSE(s.Changes(mesh, {}, empty));
+	auto state = std::make_unique<UndoStateProject>();
+	REQUIRE(s.Changes(mesh, faces, state->usss.emplace_back()));
+	history.PushState(std::move(state));
+	auto& change = history.GetCurState()->usss.front();
+	REQUIRE(change.pointStartState.size() == 5);
+	CHECK(change.pointStartState.count(4) == 0);
+	CHECK(change.pointStartState.count(6) == 1);
+	CHECK(change.shapeName == mesh.shapeName);
+	for (int i = 0; i < 12; ++i) {
+		for (auto& p : change.pointEndState)
+			mesh.verts[p.first] = p.second;
+		CHECK(ReadMesh(mesh, 1).vertices == result);
+		CHECK_FALSE(s.Changes(mesh, faces, empty));
+		REQUIRE(history.BackStepHistory());
+		for (auto& p : change.pointStartState)
+			mesh.verts[p.first] = p.second;
+		CHECK(ReadMesh(mesh, 1).vertices == original.vertices);
+		REQUIRE(history.ForwardStepHistory());
+	}
+}
+
+TEST_CASE("Transform brush acts on local lattice controls without touching the target", "[shrinkwrap]") {
+	Session s;
+	Grid g;
+	g.rotation = {0, -1, 0, 1, 0, 0, 0, 0, 1};
+	g.center = {1, 2, 3};
+	REQUIRE(s.Place(g, band));
+	Mesh controls;
+	controls.SetXformMeshToModel({g.center, g.rotation, 1});
+	controls.nVerts = 2;
+	controls.verts = std::make_unique<Vector3[]>(2);
+	controls.verts[0] = s.cage.Controls()[0];
+	controls.verts[1] = s.cage.Controls()[1];
+	TB_XForm brush;
+	brush.ConfigureManualPivot();
+	brush.setStrength(1);
+	auto basis = g.rotation.Transpose();
+	brush.SetFrame({basis[0], basis[1], basis[2]}, true);
+	TweakPickInfo p{};
+	p.center = g.center;
+	p.view = {1, 0, 0};
+	p.origin = p.center + Vector3(0, 1, 0);
+	UndoStateProject stroke;
+	stroke.usss.emplace_back();
+	brush.strokeInit({&controls}, p, stroke);
+	p.origin.y += 2;
+	brush.brushAction(&controls, p, nullptr, 0, stroke.usss.front());
+	CHECK(controls.verts[0] == s.cage.Controls()[0] + Vector3(2, 0, 0));
+	CHECK(controls.verts[1] == s.cage.Controls()[1] + Vector3(2, 0, 0));
+	CHECK(s.Result() == band);
+	brush.strokeEnd(&controls, stroke.usss.front());
+}
+TEST_CASE("Projection ignores collapsed reference triangles without editing project topology", "[shrinkwrap]") {
+	Mesh m;
+	m.nVerts = 4;
+	m.nTris = 3;
+	m.verts = std::make_unique<Vector3[]>(4);
+	m.tris = std::make_unique<nifly::Triangle[]>(3);
+	std::copy(plane.vertices.begin(), plane.vertices.end(), m.verts.get());
+	m.tris[0] = plane.faces[0];
+	m.tris[1] = {0, 1, 1};
+	m.tris[2] = plane.faces[1];
+	m.SetXformMeshToModel({{1, 2, 3}, Matrix3(0, -1, 0, 1, 0, 0, 0, 0, 1), .5f});
+	ProjectionSurface body;
+	CHECK_FALSE(body.Reset(ReadMesh(m, 5)));
+	auto reference = ReadReference(m, 5);
+	CHECK(reference.faces == plane.faces);
+	CHECK(reference.vertices[0] == Vector3(3, 0, 2.5f));
+	CHECK(body.Reset(reference));
+	CHECK(ReadMesh(m, 5).faces.size() == 3);
+	m.tris[1] = {0, 1, 4};
+	CHECK_FALSE(body.Reset(ReadReference(m, 5)));
+}
+} // namespace

@@ -557,6 +557,10 @@ add_library(bsos_mcp STATIC
 target_link_libraries(bsos_mcp PUBLIC bsos_project bsos_render bsos_physics)
 
 set(BSOS_OUTFIT_STUDIO_SOURCES
+	src/components/AdaptiveShrinkwrap.cpp
+	src/components/SectionPath.cpp
+	src/components/ShrinkwrapSession.cpp
+	src/outfitstudio/AdaptiveShrinkwrapDialog.cpp
 	src/outfitstudio/DropTargets.cpp
 	src/outfitstudio/OutfitStudioSession.cpp
 	src/outfitstudio/AnimationPlayer.cpp
@@ -685,6 +689,8 @@ if(BSOS_BUILD_TESTS)
 		tests/StarfieldSpaceTest.cpp
 		tests/StudioSessionTest.cpp
 		tests/AABBTreeRayTest.cpp
+		src/components/ShrinkwrapSession.cpp
+		tests/ShrinkwrapSessionTest.cpp
 		tests/DeformationTest.cpp
 		src/components/AdaptiveShrinkwrap.cpp
 		src/components/SectionPath.cpp

@@ -566,6 +566,9 @@
     <ClCompile Include="tests\AABBTreeRayTest.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
+    <ClCompile Include="tests\ShrinkwrapSessionTest.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
     <ClCompile Include="tests\DeformationTest.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
@@ -588,6 +591,9 @@
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="src\components\AdaptiveShrinkwrap.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
+    <ClCompile Include="src\components\ShrinkwrapSession.cpp">
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="src\components\SectionPath.cpp">

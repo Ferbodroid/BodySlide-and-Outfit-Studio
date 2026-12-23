@@ -276,6 +276,7 @@ wxBEGIN_EVENT_TABLE(OutfitStudioFrame, wxFrame)
 	EVT_MENU(XRCID("uvInvertY"), OutfitStudioFrame::OnInvertUV)
 	EVT_MENU(XRCID("mirrorShape"), OutfitStudioFrame::OnMirrorShape)
 
+	EVT_MENU(XRCID("adaptiveShrinkwrap"), OutfitStudioFrame::OnAdaptiveShrinkwrap)
 	EVT_MENU(XRCID("moveShape"), OutfitStudioFrame::OnMoveShape)
 	EVT_MENU(XRCID("scaleShape"), OutfitStudioFrame::OnScaleShape)
 	EVT_MENU(XRCID("rotateShape"), OutfitStudioFrame::OnRotateShape)

@@ -349,6 +349,7 @@
     <ClCompile Include="tests\GameUtilTest.cpp" />
     <ClCompile Include="tests\ProjectPackerTest.cpp" />
     <ClCompile Include="tests\AABBTreeRayTest.cpp" />
+    <ClCompile Include="tests\ShrinkwrapSessionTest.cpp" />
     <ClCompile Include="tests\DeformationTest.cpp" />
     <ClCompile Include="tests\AdaptiveShrinkwrapTest.cpp" />
     <ClCompile Include="tests\SurfaceFitTest.cpp" />
@@ -360,6 +361,7 @@
     <ClCompile Include="src\components\ClippingFixer.cpp" />
     <ClCompile Include="src\components\MaskTransfer.cpp" />
     <ClCompile Include="src\components\AdaptiveShrinkwrap.cpp" />
+    <ClCompile Include="src\components\ShrinkwrapSession.cpp" />
     <ClCompile Include="src\components\SectionPath.cpp" />
     <ClCompile Include="src\components\MeshAnalysis.cpp" />
     <ClInclude Include="src\components\OriginTransform.h" />

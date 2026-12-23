@@ -814,6 +814,15 @@
     <ClInclude Include="src\components\PoseFit.h">
       <Filter>Components</Filter>
     </ClInclude>
+    <ClInclude Include="src\components\AdaptiveShrinkwrap.h">
+      <Filter>Components</Filter>
+    </ClInclude>
+    <ClInclude Include="src\components\SectionPath.h">
+      <Filter>Components</Filter>
+    </ClInclude>
+    <ClInclude Include="src\components\ShrinkwrapSession.h">
+      <Filter>Components</Filter>
+    </ClInclude>
     <ClInclude Include="src\components\SurfaceFit.h">
       <Filter>Components</Filter>
     </ClInclude>
@@ -2364,6 +2373,15 @@
     <ClCompile Include="src\components\PoseFit.cpp">
       <Filter>Components</Filter>
     </ClCompile>
+    <ClCompile Include="src\components\AdaptiveShrinkwrap.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
+    <ClCompile Include="src\components\SectionPath.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
+    <ClCompile Include="src\components\ShrinkwrapSession.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
     <ClCompile Include="src\components\SurfaceFit.cpp">
       <Filter>Components</Filter>
     </ClCompile>
@@ -2527,6 +2545,9 @@
       <Filter>Outfit Studio</Filter>
     </ClCompile>
     <ClCompile Include="src\outfitstudio\FrameShapes.cpp">
+      <Filter>Outfit Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\outfitstudio\AdaptiveShrinkwrapDialog.cpp">
       <Filter>Outfit Studio</Filter>
     </ClCompile>
     <ClCompile Include="src\outfitstudio\FrameShapeOps.cpp">
