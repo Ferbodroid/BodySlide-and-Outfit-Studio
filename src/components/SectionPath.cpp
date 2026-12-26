@@ -5,6 +5,7 @@ See the included LICENSE file
 #include "SectionPath.h"
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <utility>
 
 namespace AdaptiveShrinkwrap {
@@ -34,13 +35,16 @@ bool Tangent(const Points& path, size_t i, Vector3& t) {
 	return t.length() > 1e-4f && Unit(t);
 }
 // Shortest rotation taking a to b. A half turn has no unique axis.
-bool Transport(Vector3& w, const Vector3& a, const Vector3& b) {
+bool RotateTo(Vector3& w, const Vector3& a, const Vector3& b) {
 	float d = 1 + a.dot(b);
 	if (d <= 1e-6f)
 		return false;
 	auto v = a.cross(b);
 	w += v.cross(w) + v.cross(v.cross(w)) / d;
-	return Transverse(w, b);
+	return Valid(w);
+}
+bool Transport(Vector3& w, const Vector3& a, const Vector3& b) {
+	return RotateTo(w, a, b) && Transverse(w, b);
 }
 float Angle(const Vector3& a, const Vector3& b, const Vector3& t) {
 	return std::atan2(t.dot(a.cross(b)), a.dot(b));
@@ -167,6 +171,263 @@ static Status ValidateProjection(const PathOptions& o) {
 	if (!(std::isfinite(o.offset) && o.ray.minDistance >= 0 && o.ray.maxDistance >= o.ray.minDistance
 		  && std::isfinite(o.ray.maxDistance)))
 		return {Error::Configuration};
+	return {};
+}
+
+namespace {
+struct StrapLoop {
+	std::array<size_t, 4> corners;
+	std::map<size_t, int> links;
+	size_t prev = 0, next = 0;
+	Vector3 center, tangent;
+	float mobility = 1;
+};
+
+// Join coincident seam copies for analysis only. The two shortest edges at
+// each corner must form a rectangle, and the rectangles one closed band.
+struct Strap {
+	std::vector<StrapLoop> loops;
+	std::vector<size_t> weld, owner;
+	std::vector<std::pair<size_t, size_t>> chords;
+	bool FindLoops(const Surface& source, const std::vector<float>& mask);
+};
+
+bool Strap::FindLoops(const Surface& source, const std::vector<float>& mask) {
+	const auto& p = source.vertices;
+	std::map<std::array<float, 3>, size_t> positions;
+
+	for (size_t i = 0; i < p.size(); ++i) {
+		if (!Valid(p[i]))
+			return false;
+		weld.push_back(positions.emplace(std::array<float, 3>{p[i].x, p[i].y, p[i].z}, i).first->second);
+	}
+	if (positions.size() < 12 || positions.size() % 4 || source.faces.size() != 2 * positions.size())
+		return false;
+
+	// Consistent winding and exactly two faces per edge are needed for volume.
+	std::vector<std::vector<size_t>> edges(p.size());
+	for (auto f : source.faces) {
+		if (!InRange(f, p.size()))
+			return false;
+		size_t a = weld[f.p1], b = weld[f.p2], c = weld[f.p3];
+		if (a == b || b == c || c == a)
+			return false;
+		edges[a].push_back(b);
+		edges[b].push_back(c);
+		edges[c].push_back(a);
+	}
+	for (size_t i = 0; i < p.size(); ++i) {
+		if (weld[i] != i)
+			continue;
+		auto& e = edges[i];
+		if (e.size() < 4 || e.size() > 8)
+			return false;
+		for (auto j : e)
+			if (edges[j].size() > 8 || std::count(edges[j].begin(), edges[j].end(), i) != 1)
+				return false;
+		std::sort(e.begin(), e.end(), [&](size_t a, size_t b) { return p[i].DistanceTo(p[a]) < p[i].DistanceTo(p[b]); });
+	}
+	owner.assign(p.size(), SIZE_MAX);
+	for (size_t i = 0; i < p.size(); ++i) {
+		if (weld[i] != i || owner[i] != SIZE_MAX)
+			continue;
+		size_t a = edges[i][0], b = edges[i][1];
+		size_t opposite = edges[a][0] == i ? edges[a][1] : edges[a][0];
+		StrapLoop loop;
+		loop.corners = {i, a, opposite, b};
+		for (size_t k = 0; k < 4; ++k) {
+			auto v = loop.corners[k], left = loop.corners[(k + 3) % 4], right = loop.corners[(k + 1) % 4];
+			auto& e = edges[v];
+			if (owner[v] != SIZE_MAX || !((e[0] == left && e[1] == right) || (e[0] == right && e[1] == left)))
+				return false;
+			auto u = p[left] - p[v], w = p[right] - p[v];
+			if (!Unit(u) || !Unit(w) || std::abs(u.dot(w)) > .1f)
+				return false;
+			owner[v] = loops.size();
+			loop.center += p[v] * .25f;
+		}
+		if (((p[i] - p[a]) + (p[opposite] - p[b])).length() > .1f * p[i].DistanceTo(p[a]))
+			return false;
+		loops.push_back(loop);
+	}
+	for (size_t i = 0; i < p.size(); ++i) {
+		owner[i] = owner[weld[i]];
+		auto& loop = loops[owner[i]];
+		if (!mask.empty())
+			loop.mobility = std::min(loop.mobility, 1 - mask[i]);
+	}
+	for (auto f : source.faces) {
+		auto a = owner[f.p1], b = owner[f.p2], c = owner[f.p3];
+		if (a == b)
+			b = c;
+		else if (a != c && b != c)
+			return false;
+		if (a == b)
+			return false;
+		++loops[a].links[b];
+		++loops[b].links[a];
+	}
+	for (size_t i = 0; i < p.size(); ++i)
+		for (auto j : edges[i])
+			if (owner[i] < owner[j] && loops[owner[i]].mobility == 1 && loops[owner[j]].mobility == 1)
+				chords.emplace_back(i, j);
+	if (loops.front().links.size() != 2)
+		return false;
+	size_t current = 0, previous = loops.front().links.begin()->first;
+	for (size_t i = 0; i < loops.size(); ++i) {
+		auto& loop = loops[current];
+		auto& links = loop.links;
+		if ((i && !current) || links.size() != 2 || links.begin()->second != 8 || links.rbegin()->second != 8)
+			return false;
+		loop.prev = previous;
+		loop.next = links.begin()->first == previous ? links.rbegin()->first : links.begin()->first;
+		previous = current;
+		current = loop.next;
+	}
+	return current == 0;
+}
+
+double SignedVolume6(const Points& p, const Faces& faces) {
+	double sum = 0;
+	for (auto f : faces) {
+		auto a = p[f.p1] - p.front(), b = p[f.p2] - p.front(), c = p[f.p3] - p.front();
+		sum += a.x * (double(b.y) * c.z - double(b.z) * c.y) + a.y * (double(b.z) * c.x - double(b.x) * c.z)
+			   + a.z * (double(b.x) * c.y - double(b.y) * c.x);
+	}
+	return sum;
+}
+} // namespace
+
+Status ProjectionSurface::ProjectStrap(const Surface& source, const std::vector<float>& mask, const PathOptions& o, Points& result) const {
+	if (!tree)
+		return {Error::MissingSurface};
+	if (!ValidateProjection(o) || o.direction != Direction::Nearest || o.ray.side != AABBTree::RaySide::TwoSided || o.ray.minDistance)
+		return {Error::Configuration};
+	const auto& p = source.vertices;
+	if (!mask.empty() && (mask.size() != p.size() || std::any_of(mask.begin(), mask.end(), [](float m) { return !(m >= 0 && m <= 1); })))
+		return {Error::Weight};
+	Strap strap;
+	if (!strap.FindLoops(source, mask))
+		return {Error::Topology};
+	auto& loops = strap.loops;
+	const double volume = SignedVolume6(p, source.faces);
+	if (!std::isfinite(volume) || !volume)
+		return {Error::Degenerate};
+
+	Points centers, next(loops.size()), output(p.size());
+	for (auto& loop : loops)
+		centers.push_back(loop.center);
+	auto tangent = [&](size_t i, Vector3& t) {
+		auto a = centers[i] - centers[loops[i].prev], b = centers[loops[i].next] - centers[i];
+		if (!Unit(a) || !Unit(b))
+			return false;
+		t = a + b;
+		return Unit(t);
+	};
+	for (size_t i = 0; i < loops.size(); ++i)
+		if (!tangent(i, loops[i].tangent))
+			return {Error::Path, i};
+
+	float scale = 1;
+	constexpr int relaxSteps = 10, clearanceSteps = 4, steps = relaxSteps + clearanceSteps + 4;
+	Points correction(loops.size());
+	const float radius = float(std::min(o.ray.maxDistance, double(std::numeric_limits<float>::max())));
+	for (int step = 0; step < steps; ++step) {
+		for (size_t i = 0; i < loops.size(); ++i) {
+			const auto& loop = loops[i];
+			const auto& left = loops[loop.prev];
+			const auto& right = loops[loop.next];
+			Vector3 t;
+			if (!tangent(i, t) || t.dot(loop.tangent) <= 0)
+				return {Error::Path, i};
+			// Relax changes in displacement along the closed path. Uneven
+			// spacing is intentional, especially around the tight bends.
+			auto center = centers[i];
+			if (step > 0 && step <= relaxSteps) {
+				float a = left.center.DistanceTo(loop.center), b = right.center.DistanceTo(loop.center);
+				auto d = ((centers[loop.prev] - left.center) * b + (centers[loop.next] - right.center) * a) / (a + b);
+				center += (loop.center + d - center) * (.5f * loop.mobility);
+			}
+			float gap = std::numeric_limits<float>::infinity();
+			Vector3 normal;
+			for (auto k : loop.corners) {
+				if (!loop.mobility) {
+					output[k] = p[k];
+					continue;
+				}
+				auto local = p[k] - loop.center;
+				if (!RotateTo(local, loop.tangent, t))
+					return {Error::Path, i};
+				output[k] = center + local * (1 + loop.mobility * (scale - 1));
+				Vector3 hit, n;
+				if (!Closest(output[k], radius, hit, n))
+					return {Error::Miss, k};
+				float distance = (output[k] - hit).dot(n);
+				if (distance < gap) {
+					gap = distance;
+					normal = n;
+				}
+			}
+			// Move all four corners together, using the innermost as contact.
+			next[i] = loop.center;
+			if (loop.mobility) {
+				float distance = o.offset - gap;
+				if (step > relaxSteps && loop.mobility == 1)
+					distance = std::max(0.f, distance);
+				next[i] += (center + normal * distance - loop.center) * loop.mobility;
+				for (auto k : loop.corners)
+					output[k] += next[i] - center;
+			}
+		}
+		centers.swap(next);
+		if (step < relaxSteps)
+			continue;
+
+		// Between loops a straight edge can cut through a convex surface
+		// even if both endpoints are clear. Lift both ends of each chord.
+		if (step < relaxSteps + clearanceSteps) {
+			std::fill(correction.begin(), correction.end(), Vector3{});
+			for (auto [a, b] : strap.chords) {
+				auto edge = output[b] - output[a];
+				for (float t : {.25f, .5f, .75f}) {
+					auto sample = output[a] + edge * t;
+					Vector3 hit, n;
+					if (!Closest(sample, radius, hit, n))
+						return {Error::Miss, a};
+					float depth = o.offset - (sample - hit).dot(n);
+					// Leave a small margin for peaks between chord samples.
+					if (depth > edge.length() * 1e-5f)
+						depth += edge.length() * .01f;
+					for (auto k : {strap.owner[a], strap.owner[b]})
+						if (depth > correction[k].length())
+							correction[k] = n * depth;
+				}
+			}
+			for (size_t i = 0; i < loops.size(); ++i)
+				centers[i] += correction[i];
+		}
+		for (size_t i = 0; i < p.size(); ++i) {
+			output[i] = output[strap.weld[i]];
+			if (!Valid(output[i]))
+				return {Error::Nonfinite, i};
+		}
+		double ratio = SignedVolume6(output, source.faces) / volume;
+		if (!(ratio > .5 && ratio < 2))
+			return {Error::Path};
+		// Longitudinal stretch changes the enclosed volume. Correct both
+		// transverse axes equally, then re-establish surface contact.
+		scale /= float(std::sqrt(ratio));
+		if (step == steps - 1 && std::abs(ratio - 1) > .002)
+			return {Error::Path};
+	}
+	// Reject local folds even when the total signed volume is correct.
+	for (size_t i = 0; i < loops.size(); ++i) {
+		size_t j = loops[i].next;
+		auto rest = loops[j].center - loops[i].center, fitted = centers[j] - centers[i];
+		if (fitted.dot(rest) <= 0 || fitted.length() < .25f * rest.length() || fitted.length() > 3 * rest.length())
+			return {Error::Path, i};
+	}
+	result.swap(output);
 	return {};
 }
 

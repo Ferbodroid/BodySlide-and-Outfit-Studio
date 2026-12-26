@@ -50,6 +50,8 @@ public:
 	// Model-space projection without reconstruction. Misses and fully masked vertices stay put.
 	// Supply one source normal per vertex only for SourceNormal. An empty mask means full influence.
 	Status ProjectVertices(const Points& source, const Points& normals, const std::vector<float>& mask, const PathOptions& options, Points& result) const;
+	// Closed rectangular bands only. A masked corner protects its entire loop.
+	Status ProjectStrap(const Surface& source, const std::vector<float>& mask, const PathOptions& options, Points& result) const;
 	Status Reset(Surface surface);
 };
 

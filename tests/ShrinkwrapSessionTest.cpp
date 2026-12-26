@@ -556,4 +556,86 @@ TEST_CASE("Cage views frame off-center controls and produce usable pick rays", "
 			}
 }
 
+TEST_CASE("Preserve Shape fits a closed rectangular band without flattening the seam", "[shrinkwrap]") {
+	Surface strap;
+	// Each panel has its own vertex indices on both ends.
+	for (int i = 0; i < 12; ++i) {
+		for (int j : {i, (i + 1) % 12}) {
+			float angle = float(j) * .523598776f;
+			for (int k = 0; k < 4; ++k) {
+				float radius = (k == 1 || k == 2) ? 2.05f : 1.95f;
+				strap.vertices.emplace_back(radius * std::cos(angle), radius * std::sin(angle), k < 2 ? 0.f : .04f);
+			}
+		}
+		for (int k = 0; k < 4; ++k) {
+			uint16_t a = i * 8 + k, b = i * 8 + (k + 1) % 4;
+			strap.faces.emplace_back(a, b, a + 4);
+			strap.faces.emplace_back(b, b + 4, a + 4);
+		}
+	}
+	ProjectionSurface body;
+	REQUIRE(body.Reset(plane));
+	PathOptions o;
+	o.direction = Direction::Nearest;
+	o.ray.maxDistance = 2;
+	o.offset = .125f;
+	Points result;
+	REQUIRE(body.ProjectStrap(strap, {}, o, result));
+	REQUIRE(result.size() == strap.vertices.size());
+	for (size_t i = 0; i < result.size(); ++i)
+		CHECK(result[i].DistanceTo(strap.vertices[i] - Vector3(0, 0, .875f)) < 1e-5f);
+
+	// An inclined surface changes the centerline length. Keeping only
+	// the original rectangle dimensions would change the total volume.
+	auto tilted = plane;
+	for (auto& v : tilted.vertices)
+		v.z += v.x * .45f;
+	REQUIRE(body.Reset(tilted));
+	REQUIRE(body.ProjectStrap(strap, {}, o, result));
+	auto volume = [&](const Points& points) {
+		double sum = 0;
+		for (auto f : strap.faces)
+			sum += points[f.p1].dot(points[f.p2].cross(points[f.p3]));
+		return sum / 6;
+	};
+	CHECK(std::abs(volume(result) / volume(strap.vertices) - 1) < .002);
+	CHECK(result[0].z > result[48].z + 1);
+	REQUIRE(body.Reset(plane));
+
+	std::vector<float> mask(result.size());
+	mask[0] = 1;
+	o.offset = .9f;
+	REQUIRE(body.ProjectStrap(strap, mask, o, result));
+	for (size_t i = 0; i < 4; ++i) {
+		CHECK(result[i] == strap.vertices[i]);
+		CHECK(result[i] == result[result.size() - 4 + i]);
+	}
+	CHECK(result[8] != strap.vertices[8]);
+	auto prior = result;
+	o.ray.maxDistance = .1;
+	CHECK(body.ProjectStrap(strap, {}, o, result).error == Error::Miss);
+	CHECK(result == prior);
+	o.ray.maxDistance = 2;
+	Mesh m;
+	m.shapeName = "band";
+	m.nVerts = int(strap.vertices.size());
+	m.nTris = int(strap.faces.size());
+	m.verts = std::make_unique<Vector3[]>(m.nVerts);
+	m.tris = std::make_unique<nifly::Triangle[]>(m.nTris);
+	std::copy(strap.vertices.begin(), strap.vertices.end(), m.verts.get());
+	std::copy(strap.faces.begin(), strap.faces.end(), m.tris.get());
+	ProjectionBatch batch;
+	REQUIRE(batch.Add(m));
+	REQUIRE(batch.Project(body, o, 1, true));
+	CHECK(batch.Result(0)[2].z > batch.Result(0)[0].z + .039f);
+	m.shapeName = "open";
+	--m.nTris;
+	REQUIRE(batch.Add(m));
+	REQUIRE(batch.Project(body, o));
+	auto first = batch.Result(0), second = batch.Result(1);
+	CHECK(batch.Project(body, o, 1, true).error == Error::Topology);
+	CHECK(batch.Result(0) == first);
+	CHECK(batch.Result(1) == second);
+}
+
 } // namespace

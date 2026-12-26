@@ -78,12 +78,19 @@ bool ProjectionBatch::Add(const Mesh& mesh) {
 	return true;
 }
 
-Status ProjectionBatch::Project(const ProjectionSurface& body, const PathOptions& options, float influence) {
+Status ProjectionBatch::Project(const ProjectionSurface& body, const PathOptions& options, float influence, bool preserveShape) {
 	if (!(influence >= 0 && influence <= 1))
 		return {Error::Weight};
 	std::vector<Points> next(targets.size());
 	for (size_t i = 0; i < targets.size(); ++i) {
 		const auto& t = targets[i];
+		if (preserveShape) {
+			if (influence != 1)
+				return {Error::Configuration};
+			if (auto status = body.ProjectStrap(t.source, t.mask, options, next[i]); !status)
+				return status;
+			continue;
+		}
 		if (auto status = body.ProjectVertices(t.source.vertices, t.normals, t.mask, options, next[i]); !status)
 			return status;
 		if (influence < 1) {

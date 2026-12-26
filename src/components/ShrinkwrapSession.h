@@ -28,7 +28,7 @@ class ProjectionBatch {
 public:
 	bool Add(const Mesh& mesh);
 	size_t Size() const { return targets.size(); }
-	Status Project(const ProjectionSurface& body, const PathOptions& options, float influence = 1);
+	Status Project(const ProjectionSurface& body, const PathOptions& options, float influence = 1, bool preserveShape = false);
 	const std::vector<float>& Mask(size_t i) const { return targets[i].mask; }
 	const Surface& Source(size_t i) const { return targets[i].source; }
 	const Points& Result(size_t i) const { return results[i]; }

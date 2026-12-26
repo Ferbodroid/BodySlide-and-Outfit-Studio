@@ -35,6 +35,8 @@ class ShrinkwrapDialog final : public wxDialog {
 	Direction DirectionMode() const {
 		if (!Direct())
 			return static_cast<Direction>(direction->GetSelection());
+		if (preserve->IsChecked())
+			return Direction::Nearest;
 		const Direction modes[] = {Direction::Nearest, Direction::Model, Direction::SourceNormal, Direction::ReferenceNormal};
 		int index = projectionDirection->GetSelection();
 		return index == wxNOT_FOUND ? Direction::None : modes[index];
@@ -256,7 +258,7 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent, wxGLPanel& source, const st
 	projectionInfluence = Number(Row(_("Influence")), 1, 0, 1, .05);
 	projectionInfluence->SetToolTip(_("Blend with the original shape. Full projection can flatten thick details."));
 	preserve = Check(_("Preserve Shape"), false);
-	preserve->Disable();
+	preserve->SetToolTip(_("Fit closed rectangular straps to the nearest surface. A masked corner protects its whole cross-section."));
 	lattice = Check(_("Edit lattice and attachments"), false);
 	lattice->Show(meshes.size() == 1);
 
@@ -493,11 +495,13 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent, wxGLPanel& source, const st
 	rows->Bind(wxEVT_TEXT, updateCount);
 	rows->Bind(wxEVT_SPINCTRLDOUBLE, updateCount);
 	panel->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent& e) {
-		if (e.GetEventObject() == lattice) {
-			projectionDirection->GetContainingSizer()->ShowItems(Direct());
+		if (e.GetEventObject() == lattice || e.GetEventObject() == preserve) {
+			bool keep = Direct() && preserve->IsChecked();
+			projectionDirection->GetContainingSizer()->ShowItems(Direct() && !keep);
+			side->GetContainingSizer()->ShowItems(!keep);
 			direction->GetContainingSizer()->ShowItems(!Direct());
 			preserve->Show(Direct());
-			projectionInfluence->GetContainingSizer()->ShowItems(Direct());
+			projectionInfluence->GetContainingSizer()->ShowItems(Direct() && !keep);
 			latticeControls->ShowItems(!Direct());
 			useMask->Show(!Direct() && !masked.empty());
 			SetBoxTool(false);
@@ -763,7 +767,8 @@ void ShrinkwrapDialog::PreviewResult() {
 	PathOptions options;
 	options.direction = DirectionMode();
 	options.ray.direction = static_cast<AABBTree::RayDirection>(cast->GetSelection());
-	options.ray.side = static_cast<AABBTree::RaySide>(side->GetSelection());
+	bool keep = Direct() && preserve->IsChecked();
+	options.ray.side = keep ? AABBTree::RaySide::TwoSided : static_cast<AABBTree::RaySide>(side->GetSelection());
 	options.ray.maxDistance = distance->GetValue();
 	options.offset = offset->GetValue();
 	bool projecting = Direct() || (mode == Preview::Sections && options.direction != Direction::None);
@@ -823,7 +828,15 @@ void ShrinkwrapDialog::PreviewResult() {
 	if (projecting)
 		view.GetMesh("projection")->bVisible = showSurface->IsChecked() && (!showAttachment || id != ref);
 	if (Direct()) {
-		if (!batch.Project(projection, options, projectionInfluence->GetValue()))
+		auto status = batch.Project(projection, options, keep ? 1.f : float(projectionInfluence->GetValue()), keep);
+		if (!status && keep) {
+			if (status.error == Error::Topology)
+				return fail(_("Preserve Shape requires a closed strap with four corners per cross-section."));
+			if (status.error == Error::Miss)
+				return fail(_("Increase Max distance to reach the whole strap."));
+			return fail(_("Cannot fit this strap while preserving its volume."));
+		}
+		if (!status)
 			return fail(_("Check the projection direction and mesh normals."));
 	}
 	else if (!session.Evaluate(mode, strength->GetValue(), attachment, &projection, options, useMask->IsChecked() ? batch.Mask(0) : noMask))
