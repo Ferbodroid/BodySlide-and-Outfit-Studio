@@ -16,6 +16,61 @@ const Points band{{-1, -.5f, 0}, {-1, .5f, 0}, {0, -.5f, 0}, {0, .5f, 0}, {1, -.
 const Faces faces{{0, 2, 1}, {2, 3, 1}, {2, 4, 3}, {4, 5, 3}};
 const Surface plane{2, {{-4, -4, -1}, {4, -4, -1}, {4, 4, -1}, {-4, 4, -1}}, {{0, 1, 2}, {0, 2, 3}}};
 
+TEST_CASE("Shrinkwrap configuration selects the evaluator without losing comparison inputs", "[shrinkwrap]") {
+	Session s;
+	REQUIRE(s.Place({}, band));
+	REQUIRE(s.Slice(faces, 0, 2, -1, 3));
+	REQUIRE(s.cage.Edit({0, 2, 4, 6}, {0, 0, .125f}));
+	auto controls = s.cage.Controls();
+	auto ref = plane;
+	for (auto& p : ref.vertices)
+		p.z += .25f;
+	ProjectionSurface body;
+	auto lower = plane;
+	lower.key = 3;
+	REQUIRE(body.Reset(lower));
+	PathOptions options;
+	auto evaluate = [&](Preview mode) {
+		REQUIRE(s.Evaluate(mode, 1, ref, &body, options));
+		return s.Result();
+	};
+	auto mode = Preview::Cage;
+	auto lattice = evaluate(mode);
+	Region pin;
+	pin.indices = s.sections.front().members;
+	REQUIRE(s.Bind(pin, plane, 3));
+	s.regions.push_back(std::move(pin));
+	auto change = [&](PreviewChange event) { mode = NextPreview(mode, event, !s.regions.empty(), options.direction); };
+	change(PreviewChange::AddRegion);
+	REQUIRE(mode == Preview::Attached);
+	auto attached = evaluate(mode);
+	CHECK(attached[0].z == .25f);
+	CHECK(attached != lattice);
+	options.direction = Direction::Model;
+	change(PreviewChange::Projection);
+	REQUIRE(mode == Preview::Sections);
+	CHECK(evaluate(mode)[4].z < 0);
+	mode = Preview::Cage;
+	CHECK(evaluate(mode) == lattice);
+	mode = Preview::Attached;
+	CHECK(evaluate(mode) == attached);
+	change(PreviewChange::Slice);
+	REQUIRE(mode == Preview::Sections);
+	CHECK(evaluate(mode)[4].z < 0);
+	options.direction = Direction::None;
+	change(PreviewChange::Projection);
+	CHECK(mode == Preview::Attached);
+	CHECK(evaluate(mode) == attached);
+	s.regions.clear();
+	change(PreviewChange::RemoveRegion);
+	CHECK(mode == Preview::Cage);
+	CHECK(evaluate(mode) == lattice);
+	CHECK(s.cage.Controls() == controls);
+	CHECK(NextPreview(Preview::Sections, PreviewChange::Projection, false, Direction::None) == Preview::Cage);
+	CHECK(NextPreview(Preview::Sections, PreviewChange::AddRegion, true, Direction::Model) == Preview::Sections);
+	CHECK(NextPreview(Preview::Sections, PreviewChange::RemoveRegion, false, Direction::Model) == Preview::Sections);
+}
+
 TEST_CASE("Shrinkwrap previews isolate sections, pins and projection", "[shrinkwrap]") {
 	Session s;
 	REQUIRE(s.Place({}, band));

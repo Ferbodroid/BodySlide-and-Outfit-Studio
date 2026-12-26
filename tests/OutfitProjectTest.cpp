@@ -3,6 +3,7 @@
 #include "components/MeshAnalysis.h"
 #include "components/SliderSetIndex.h"
 #include "components/TweakBrush.h"
+#include "outfitstudio/ShrinkwrapInteraction.h"
 #include "project/BrushStrokeController.h"
 #include "project/OutfitProject.h"
 #include "project/ProjectOperations.h"
@@ -2595,6 +2596,82 @@ TEST_CASE("Gizmo transforms use individual origins and the selected mirror plane
 		CHECK(mesh.verts[2].x == Catch::Approx(9));
 		CHECK(mesh.verts[4].x == Catch::Approx(14));
 	}
+}
+
+TEST_CASE("Shrinkwrap applies only the active slider at its displayed scale", "[OutfitProject][shrinkwrap]") {
+	using namespace AdaptiveShrinkwrap;
+	ProjectFixture f;
+	auto& project = f.project;
+	project.AddEmptySlider("Other");
+	REQUIRE(f.ops.SetSliderDeltas(f.skirt, "Grow", {{0, {0, 0, 1}}}, false).ok);
+	REQUIRE(f.ops.SetSliderDeltas(f.skirt, "Other", {{0, {1, 0, 0}}}, false).ok);
+	project.SliderValue("Other") = .75f;
+	project.SliderValue("Grow") = .5f;
+	f.editor.activeSlider = "Grow";
+	UndoStateProject step;
+	CHECK_FALSE(SliderTarget(project, f.editor, f.skirt, step));
+	f.editor.bEditSlider = true;
+	CHECK_FALSE(SliderTarget(project, f.editor, f.body, step));
+	project.SliderValue("Grow") = 0;
+	CHECK_FALSE(SliderTarget(project, f.editor, f.skirt, step));
+	project.SliderValue("Grow") = .5f;
+	project.SliderShow("Grow") = false;
+	CHECK_FALSE(SliderTarget(project, f.editor, f.skirt, step));
+	project.SliderShow("Grow") = true;
+	REQUIRE(SliderTarget(project, f.editor, f.skirt, step));
+	CHECK(step.sliderName == "Grow");
+	CHECK(step.sliderscale == .5f);
+
+	auto mesh = f.host.GetShapeMesh("Skirt");
+	REQUIRE(mesh);
+	SECTION("Original transform") {}
+	SECTION("Translated, rotated and scaled") {
+		mesh->SetXformMeshToModel({{2, 3, 4}, Matrix3(0, -1, 0, 1, 0, 0, 0, 0, 1), 2});
+	}
+	Points base, live, grow, other;
+	project.GetWorkNif()->GetVertsForShape(f.skirt, base);
+	project.GetLiveVerts(f.skirt, live);
+	REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Grow", grow).ok);
+	REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Other", other).ok);
+	REQUIRE(live.size() == size_t(mesh->nVerts));
+	for (int i = 0; i < mesh->nVerts; i++)
+		mesh->verts[i] = Mesh::TransformPosNifToMesh(live[i]);
+	auto original = ReadMesh(*mesh, 1);
+	Session session;
+	Grid grid;
+	grid.center = original.vertices.front();
+	grid.dimensions = {10, 10, 10};
+	REQUIRE(session.Place(grid, original.vertices));
+	REQUIRE(session.cage.Edit({0, 1, 2, 3, 4, 5, 6, 7}, {.125f, 0, .25f}));
+	REQUIRE(session.Evaluate(Preview::Cage, 1, {}, nullptr, {}));
+	auto verify = [&](bool changed) {
+		Points current, data;
+		project.GetWorkNif()->GetVertsForShape(f.skirt, current);
+		CHECK(current == base);
+		REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Other", data).ok);
+		CHECK(data == other);
+		REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Grow", data).ok);
+		project.GetLiveVerts(f.skirt, current);
+		REQUIRE(data.size() == grow.size());
+		REQUIRE(current.size() == live.size());
+		for (size_t i = 0; i < live.size(); i++) {
+			Vector3 delta;
+			if (changed)
+				delta = Mesh::TransformDiffMeshToNif(mesh->xformModelToMesh.ApplyTransformToDiff(session.Result()[i] - original.vertices[i]));
+			CHECK((current[i] - live[i] - delta).length() < .0001f);
+			CHECK((data[i] - grow[i] - delta * 2).length() < .0001f);
+		}
+	};
+	REQUIRE(session.Result() != original.vertices);
+	verify(false); // Cancel discards the session here.
+	REQUIRE(session.Changes(*mesh, original.faces, step.usss.emplace_back()));
+	f.ops.ApplyShapeEdits(step, false);
+	REQUIRE_FALSE(step.usss.front().restDiffs.empty());
+	verify(true);
+	f.ops.ApplyShapeEdits(step, true);
+	verify(false);
+	f.ops.ApplyShapeEdits(step, false);
+	verify(true);
 }
 
 TEST_CASE("Rest-space slider undo and redo work without a viewport mesh", "[OutfitProject][Transfer]") {
