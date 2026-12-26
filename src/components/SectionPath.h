@@ -44,7 +44,12 @@ class ProjectionSurface {
 	friend class SectionPath;
 	bool Closest(Vector3 p, float radius, Vector3& point, Vector3& normal) const;
 
+	Status Project(Vector3& position, Vector3& normal, const PathOptions& options, const Points& normals, size_t i) const;
+
 public:
+	// Model-space projection without reconstruction. Misses and fully masked vertices stay put.
+	// Supply one source normal per vertex only for SourceNormal. An empty mask means full influence.
+	Status ProjectVertices(const Points& source, const Points& normals, const std::vector<float>& mask, const PathOptions& options, Points& result) const;
 	Status Reset(Surface surface);
 };
 
@@ -59,7 +64,6 @@ class SectionPath {
 	Points local, path, scratch;
 	Faces triangles;
 	std::vector<float> restArea;
-	Status Project(const ProjectionSurface& body, const PathOptions& options, const Points& normals, size_t i);
 	Status Relax(const PathOptions& options, PathReport& report);
 	void Inspect(const ProjectionSurface& body, const PathOptions& options, PathReport& report) const;
 

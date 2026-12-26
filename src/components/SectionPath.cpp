@@ -152,16 +152,65 @@ Status SectionPath::Prepare(const Points& rest, Faces faces, std::vector<Section
 	return {};
 }
 
-Status SectionPath::Project(const ProjectionSurface& body, const PathOptions& o, const Points& normals, size_t i) {
-	auto& s = stations[i];
+static Status ValidateProjection(const PathOptions& o) {
+	if (o.direction > Direction::Nearest || o.direction < Direction::None || o.ray.side < AABBTree::RaySide::TwoSided || o.ray.side > AABBTree::RaySide::Back
+		|| o.ray.direction < AABBTree::RayDirection::Positive || o.ray.direction > AABBTree::RayDirection::Both)
+		return {Error::Configuration};
+	if (o.direction == Direction::Lattice) {
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j <= i; ++j)
+				if (!(std::abs(o.cageRotation[i].dot(o.cageRotation[j]) - (i == j ? 1.f : 0.f)) < 1e-5f))
+					return {Error::Configuration};
+		if (o.cageRotation.Determinant() < 0)
+			return {Error::Configuration};
+	}
+	if (!(std::isfinite(o.offset) && o.ray.minDistance >= 0 && o.ray.maxDistance >= o.ray.minDistance
+		  && std::isfinite(o.ray.maxDistance)))
+		return {Error::Configuration};
+	return {};
+}
+
+Status ProjectionSurface::ProjectVertices(const Points& source, const Points& normals, const std::vector<float>& mask, const PathOptions& o, Points& result) const {
+	if (!tree)
+		return {Error::MissingSurface};
+	if ((!mask.empty() && mask.size() != source.size()) || (o.direction == Direction::SourceNormal && normals.size() != source.size()))
+		return {Error::Count};
+	if (auto status = ValidateProjection(o); !status)
+		return status;
+	if (o.direction == Direction::None || ((o.direction == Direction::Model || o.direction == Direction::Lattice) && (!Valid(o.axis) || o.axis.IsZero())))
+		return {Error::Configuration};
+
+	Points projected = source;
+	for (size_t i = 0; i < source.size(); ++i) {
+		if (!Valid(source[i]))
+			return {Error::Nonfinite, i};
+		float m = mask.empty() ? 0 : mask[i];
+		if (!(m >= 0 && m <= 1))
+			return {Error::Weight, i};
+		if (m == 1)
+			continue;
+		Vector3 normal;
+		auto status = Project(projected[i], normal, o, normals, i);
+		if (status.error == Error::Miss)
+			continue;
+		if (!status)
+			return status;
+		if (m > 0)
+			projected[i] = projected[i] * (1 - m) + source[i] * m;
+	}
+	result.swap(projected);
+	return {};
+}
+
+Status ProjectionSurface::Project(Vector3& position, Vector3& normal, const PathOptions& o, const Points& normals, size_t i) const {
 	Vector3 point, d = o.axis;
 	if (o.direction == Direction::ReferenceNormal || o.direction == Direction::Nearest) {
-		if (!body.Closest(path[i], float(std::min(double(std::numeric_limits<float>::max()), o.ray.maxDistance)), point, s.normal))
+		if (!Closest(position, float(std::min(double(std::numeric_limits<float>::max()), o.ray.maxDistance)), point, normal))
 			return {Error::Miss, i};
-		d = s.normal;
+		d = normal;
 	}
 	if (o.direction == Direction::Nearest) {
-		auto delta = path[i] - point;
+		auto delta = position - point;
 		float distance = delta.length();
 		if (!std::isfinite(distance) || distance > o.ray.maxDistance || distance < o.ray.minDistance || (o.ray.side == AABBTree::RaySide::Front && delta.dot(d) < 0)
 			|| (o.ray.side == AABBTree::RaySide::Back && delta.dot(d) > 0))
@@ -174,14 +223,14 @@ Status SectionPath::Project(const ProjectionSurface& body, const PathOptions& o,
 			d = normals[i];
 		if (!Valid(d) || d.IsZero())
 			return {Error::Configuration, i};
-		auto hit = body.tree->NearestRayHit(path[i], d, o.ray);
+		auto hit = tree->NearestRayHit(position, d, o.ray);
 		if (!hit)
 			return {Error::Miss, i};
 		point = hit->point;
-		s.normal = hit->normal;
+		normal = hit->normal;
 	}
-	path[i] = point + s.normal * o.offset;
-	return {};
+	position = point + normal * o.offset;
+	return Valid(position) ? Status{} : Status{Error::Nonfinite, i};
 }
 
 Status SectionPath::Relax(const PathOptions& o, PathReport& r) {
@@ -304,22 +353,12 @@ Status SectionPath::Evaluate(const Points& guide,
 	if (stations.empty() || guide.size() != local.size() || (!weights.empty() && (weights.size() != guide.size() || goals.size() != guide.size()))
 		|| (o.direction == Direction::SourceNormal && normals.size() != stations.size()))
 		return {Error::Count};
-	if (o.direction > Direction::Nearest || o.direction < Direction::None || o.ray.side < AABBTree::RaySide::TwoSided || o.ray.side > AABBTree::RaySide::Back
-		|| o.ray.direction < AABBTree::RayDirection::Positive || o.ray.direction > AABBTree::RayDirection::Both)
-		return {Error::Configuration};
-	if (o.direction == Direction::Lattice) {
-		for (int i = 0; i < 3; ++i)
-			for (int j = 0; j <= i; ++j)
-				if (!(std::abs(o.cageRotation[i].dot(o.cageRotation[j]) - (i == j ? 1.f : 0.f)) < 1e-5f))
-					return {Error::Configuration};
-		if (o.cageRotation.Determinant() < 0)
-			return {Error::Configuration};
-	}
+	if (auto status = ValidateProjection(o); !status)
+		return status;
 	if ((o.direction != Direction::None || o.clearance) && (!body || !body->tree))
 		return {Error::MissingSurface};
 	if (!(o.strainTolerance > 0 && std::isfinite(o.strainTolerance) && o.distanceTolerance > 0 && std::isfinite(o.distanceTolerance) && o.alignment >= 0 && o.alignment <= 1
-		  && o.twist >= 0 && o.twist <= 1 && o.radius > 0 && std::isfinite(o.radius) && std::isfinite(o.offset) && o.ray.minDistance >= 0 && o.ray.maxDistance >= o.ray.minDistance
-		  && std::isfinite(o.ray.maxDistance))
+		  && o.twist >= 0 && o.twist <= 1 && o.radius > 0 && std::isfinite(o.radius))
 		|| o.iterations > 1024)
 		return {Error::Configuration};
 	auto weight = [&](size_t j) { return weights.empty() ? 0.f : weights[j]; };
@@ -345,7 +384,7 @@ Status SectionPath::Evaluate(const Points& guide,
 		if (s.weight == 1)
 			path[i] = goals[j];
 		else if (o.direction != Direction::None) {
-			if (auto status = Project(*body, o, normals, i); !status)
+			if (auto status = body->Project(path[i], s.normal, o, normals, i); !status)
 				return status;
 			if (s.weight > 0)
 				path[i] = path[i] * (1 - s.weight) + goals[j] * s.weight;

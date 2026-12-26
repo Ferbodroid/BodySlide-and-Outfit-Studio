@@ -329,4 +329,42 @@ TEST_CASE("Live section changes on curved narrow irregular bands in rotated cage
 				}
 		}
 }
+
+TEST_CASE("Direct shrinkwrap projects independent vertices and keeps misses and masks", "[shrinkwrap]") {
+	ProjectionSurface body;
+	REQUIRE(body.Reset(plane));
+	PathOptions o;
+	o.direction = Direction::Nearest;
+	o.offset = .25f;
+	o.ray.maxDistance = 2;
+	Points result;
+	Points source{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 3}};
+	REQUIRE(body.ProjectVertices(source, {}, {0, .25f, 1, 0}, o, result));
+	REQUIRE(result[0].z == -.75f);
+	REQUIRE(result[1].z == -.5625f);
+	REQUIRE(result[2] == source[2]);
+	REQUIRE(result[3] == source[3]);
+
+	for (auto direction : {Direction::Model, Direction::Lattice, Direction::SourceNormal, Direction::ReferenceNormal}) {
+		o.direction = direction;
+		o.ray.direction = AABBTree::RayDirection::Both;
+		REQUIRE(body.ProjectVertices(source, Points(source.size(), {0, 0, -1}), {}, o, result));
+		REQUIRE(result[2].z == -.75f);
+		REQUIRE(result[3] == source[3]);
+	}
+	o.direction = Direction::Model;
+	o.ray.direction = AABBTree::RayDirection::Negative;
+	REQUIRE(body.ProjectVertices(source, {}, {}, o, result));
+	REQUIRE(result == source);
+	o.direction = Direction::SourceNormal;
+	REQUIRE_FALSE(body.ProjectVertices(source, {}, {}, o, result));
+	REQUIRE_FALSE(body.ProjectVertices(source, {{0, 0, -1}, {}, {}, {}}, {}, o, result));
+	REQUIRE(result == source);
+	o.direction = Direction::Nearest;
+	REQUIRE_FALSE(body.ProjectVertices(source, {}, {0, 0, 0, 2}, o, result));
+	REQUIRE(result == source);
+	REQUIRE(body.ProjectVertices(result, {}, {}, o, result));
+	REQUIRE(result[0].z == -.75f);
+}
+
 } // namespace
