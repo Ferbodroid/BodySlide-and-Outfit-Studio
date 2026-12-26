@@ -7,6 +7,7 @@ See the included LICENSE file
 #include "components/TweakBrush.h"
 #include "components/UndoHistory.h"
 #include "components/UndoState.h"
+#include "outfitstudio/ShrinkwrapInteraction.h"
 #include <catch2/catch_test_macros.hpp>
 
 namespace {
@@ -167,5 +168,110 @@ TEST_CASE("Projection ignores collapsed reference triangles without editing proj
 	CHECK(ReadMesh(m, 5).faces.size() == 3);
 	m.tris[1] = {0, 1, 4};
 	CHECK_FALSE(body.Reset(ReadReference(m, 5)));
+}
+
+TEST_CASE("Shrinkwrap point selection and projection modes", "[shrinkwrap]") {
+	std::vector<size_t> selected;
+	SelectControl(selected, 3, false, false);
+	SelectControl(selected, 4, true, false);
+	SelectControl(selected, 4, true, false);
+	REQUIRE(selected == std::vector<size_t>{3, 4});
+	SelectControl(selected, 3, false, true);
+	REQUIRE(selected == std::vector<size_t>{4});
+	SelectControl(selected, 7, false, true);
+	SelectControl(selected, -1, false, true);
+	REQUIRE(selected == std::vector<size_t>{4, 7});
+	SelectControl(selected, 1, false, false);
+	REQUIRE(selected == std::vector<size_t>{1});
+	SelectControl(selected, -1, false, false);
+	CHECK(selected.empty());
+	CHECK(UsesVector(Direction::Model));
+	CHECK(UsesVector(Direction::Lattice));
+	for (auto d : {Direction::None, Direction::SourceNormal, Direction::ReferenceNormal, Direction::Nearest})
+		CHECK_FALSE(UsesVector(d));
+}
+
+TEST_CASE("Shrinkwrap frames the current points and zooms without crossing the orbit center", "[shrinkwrap]") {
+	GLSurface view;
+	view.mFov = 65;
+	for (float scale : {.0005f, 1.f, 50.f})
+		for (int width : {320, 1600}) {
+			Points points = band;
+			for (auto& p : points)
+				p = Vector3(3, 1, 2) + p * scale;
+			points.back().x += scale;
+			view.camRot = {20, 64, 0};
+			view.camRotOffset = {5, 7, 8};
+			view.camOffset = {0, 2, 1};
+			view.camPos = {10, 10, 10};
+			FrameTarget(view, points, width, 720);
+			auto fit = view.GetCamera();
+			REQUIRE(fit.camPos.z < 0);
+			CHECK(fit.camRotOffset == Vector3());
+			glm::mat4 projection, model;
+			view.ComputeCameraMatrices(float(width) / 720, projection, model);
+			for (auto& p : points) {
+				auto v = projection * model * glm::vec4(p.x, p.y, p.z, 1);
+				CHECK(v.w > 0);
+				CHECK(std::abs(v.x) < v.w);
+				CHECK(std::abs(v.y) < v.w);
+				CHECK(std::abs(v.z) < v.w);
+			}
+			FrameTarget(view, points, width, 720);
+			CHECK(view.camPos == fit.camPos);
+			ZoomTarget(view, 120, false);
+			float step = view.camPos.z - fit.camPos.z;
+			CHECK(step > 0);
+			view.SetCamera(fit);
+			ZoomTarget(view, 120, true);
+			float fine = view.camPos.z - fit.camPos.z;
+			CHECK(fine > 0);
+			CHECK(fine < .11f * step);
+			for (int i = 0; i < 150; ++i)
+				ZoomTarget(view, 120, false);
+			CHECK(view.camPos.z < -view.zNear);
+			view.PanCamera(80, 35);
+			FrameTarget(view, points, width, 720);
+			CHECK(view.camPos == fit.camPos);
+			CHECK(view.camOffset == fit.camOffset);
+		}
+}
+
+TEST_CASE("Live section changes on curved narrow irregular bands in rotated cages", "[shrinkwrap]") {
+	for (float width : {.005f, .1f})
+		for (auto turn : {Matrix3{}, nifly::RotVecToMat({.8f, .1f, .4f})}) {
+			Grid grid;
+			grid.rotation = turn;
+			grid.center = {1, 2, 3};
+			Points rest;
+			Faces triangles;
+			for (int i = 0; i < 12; ++i) {
+				float x = (i - 5.5f) * .1f + .005f * (i % 3);
+				for (float y : {-width, 0.f, width})
+					for (float z : {-.001f, .001f})
+						rest.push_back(grid.center + turn * Vector3(x, y + x * x * .2f, z));
+				if (i)
+					for (int j : {0, 1, 2, 3}) {
+						int a = 6 * i + j;
+						triangles.emplace_back(a - 6, a, a + 2);
+						triangles.emplace_back(a - 6, a + 2, a - 4);
+					}
+			}
+			Session s;
+			REQUIRE(s.Place(grid, rest));
+			for (int count : {6, 12, 4})
+				for (int sign : {1, -1}) {
+					REQUIRE(s.Slice(triangles, 0, 2, sign, count));
+					REQUIRE(s.sections.size() == size_t(count));
+					size_t prev = 0;
+					for (auto& row : s.sections) {
+						CHECK(row.contact >= prev);
+						CHECK(row.contact % 2 == size_t(sign > 0));
+						prev = row.contact;
+					}
+					REQUIRE(s.Evaluate(Preview::Sections, 1, {}, nullptr, {}));
+					CHECK(s.Result().size() == rest.size());
+				}
+		}
 }
 } // namespace
