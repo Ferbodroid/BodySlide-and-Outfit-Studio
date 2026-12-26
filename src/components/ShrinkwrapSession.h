@@ -4,6 +4,7 @@ See the included LICENSE file
 */
 #pragma once
 #include "SectionPath.h"
+#include <string>
 
 class Mesh;
 struct UndoStateShape;
@@ -11,6 +12,27 @@ struct UndoStateShape;
 namespace AdaptiveShrinkwrap {
 Surface ReadMesh(const Mesh& mesh, uint64_t key);
 Surface ReadReference(const Mesh& mesh, uint64_t key);
+
+// Snapshots of the visible meshes, including any live slider edits.
+// A failed evaluation never publishes a partial set of previews.
+class ProjectionBatch {
+	struct Target {
+		std::string name;
+		Surface source;
+		Points normals;
+		std::vector<float> mask;
+	};
+	std::vector<Target> targets;
+	std::vector<Points> results;
+
+public:
+	bool Add(const Mesh& mesh);
+	size_t Size() const { return targets.size(); }
+	Status Project(const ProjectionSurface& body, const PathOptions& options);
+	const Surface& Source(size_t i) const { return targets[i].source; }
+	const Points& Result(size_t i) const { return results[i]; }
+	bool Changes(const std::vector<Mesh*>& meshes, std::vector<UndoStateShape>& changes) const;
+};
 
 enum class Preview { Cage, Attached, Sections };
 
@@ -43,9 +65,5 @@ public:
 	Status Evaluate(Preview preview, float strength, const Surface& reference, const ProjectionSurface* body, PathOptions options);
 	const Points& Result() const { return result; }
 	bool Changes(const Mesh& mesh, const Faces& faces, UndoStateShape& change) const;
-
-private:
-	// Transform the displacement only, preserving untouched local coordinates exactly.
-	Vector3 Local(size_t i, Vector3 original, const nifly::MatTransform& inverse) const { return original + inverse.ApplyTransformToDiff(result[i] - cage.Rest()[i]); }
 };
 } // namespace AdaptiveShrinkwrap

@@ -367,4 +367,74 @@ TEST_CASE("Direct shrinkwrap projects independent vertices and keeps misses and 
 	REQUIRE(result[0].z == -.75f);
 }
 
+TEST_CASE("Shrinkwrap previews and commits selected meshes as one edit without a cage", "[shrinkwrap]") {
+	Mesh a, b;
+	a.shapeName = "strap";
+	b.shapeName = "trim";
+	b.SetXformMeshToModel({{0, 0, 1}, Matrix3(), 2});
+	ProjectionBatch batch;
+	for (auto m : {&a, &b}) {
+		m->nVerts = int(band.size());
+		m->nTris = int(faces.size());
+		m->verts = std::make_unique<Vector3[]>(band.size());
+		m->tris = std::make_unique<nifly::Triangle[]>(faces.size());
+		std::copy(band.begin(), band.end(), m->verts.get());
+		std::copy(faces.begin(), faces.end(), m->tris.get());
+		m->mask = std::make_unique<float[]>(band.size());
+		m->mask[0] = 1;
+		m->mask[1] = .5f;
+		REQUIRE(batch.Add(*m));
+	}
+
+	ProjectionSurface body;
+	REQUIRE(body.Reset(plane));
+	PathOptions options;
+	options.direction = Direction::SourceNormal;
+	options.ray.direction = AABBTree::RayDirection::Both;
+	options.ray.maxDistance = 10;
+	REQUIRE(batch.Project(body, options));
+	auto initial = batch.Result(0);
+	CHECK(initial[0] == band[0]);
+	CHECK(initial[1].z == -.5f);
+	CHECK(batch.Result(1)[1].z == 0);
+	options.offset = .25f;
+	REQUIRE(batch.Project(body, options));
+	CHECK(batch.Result(0)[2].z == -.75f);
+	options.offset = 0;
+	REQUIRE(batch.Project(body, options));
+	CHECK(batch.Result(0) == initial);
+	CHECK(ReadMesh(a, 1).vertices == band);
+	CHECK(ReadMesh(b, 1).vertices == batch.Source(1).vertices);
+
+	auto state = std::make_unique<UndoStateProject>();
+	b.verts[0].x += 1;
+	CHECK_FALSE(batch.Changes({&a, &b}, state->usss));
+	CHECK(state->usss.empty());
+	b.verts[0] = band[0];
+	REQUIRE(batch.Changes({&a, &b}, state->usss));
+	REQUIRE(state->usss.size() == 2);
+	for (auto& change : state->usss) {
+		CHECK(change.pointStartState.count(0) == 0);
+		CHECK(change.pointEndState.at(1).z == -.5f);
+		CHECK(change.pointEndState.at(2).z == -1);
+	}
+	UndoHistory history;
+	history.PushState(std::move(state));
+	REQUIRE(history.BackStepHistory());
+	CHECK_FALSE(history.CanUndo());
+	REQUIRE(history.ForwardStepHistory());
+	CHECK(history.GetCurState()->usss.size() == 2);
+
+	std::vector<UndoStateShape> changes;
+	options.ray.maxDistance = 1.5f;
+	REQUIRE(batch.Project(body, options));
+	REQUIRE(batch.Changes({&a, &b}, changes));
+	REQUIRE(changes.size() == 1);
+	CHECK(changes.front().shapeName == a.shapeName);
+	options.ray.maxDistance = .25f;
+	REQUIRE(batch.Project(body, options));
+	REQUIRE(batch.Changes({&a, &b}, changes));
+	CHECK(changes.empty());
+}
+
 } // namespace

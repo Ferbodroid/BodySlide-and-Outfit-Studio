@@ -2633,8 +2633,8 @@
 			</object>
 			<object class="separator" />
 			<object class="wxMenuItem" name="adaptiveShrinkwrap">
-				<label>Adaptive Shrinkwrap...</label>
-				<help>Deform the active base shape with a lattice, attachments and optional section projection.</help>
+				<label>Shrinkwrap...</label>
+				<help>Project selected shapes onto another surface.</help>
 			</object>
 			<object class="wxMenuItem" name="moveShape">
 				<label>Move...</label>

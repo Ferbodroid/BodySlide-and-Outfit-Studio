@@ -33,13 +33,14 @@ Surface ReadReference(const Mesh& mesh, uint64_t key) {
 	return s;
 }
 
-bool Session::Changes(const Mesh& mesh, const Faces& faces, UndoStateShape& change) const {
+static bool MeshChanges(const Mesh& mesh, const Faces& faces, const Points& source, const Points& result, UndoStateShape& change) {
 	auto current = ReadMesh(mesh, 1);
-	if (current.vertices != cage.Rest() || current.faces != faces || Result().size() != current.vertices.size())
+	if (current.vertices != source || current.faces != faces || result.size() != source.size())
 		return false;
 	change.shapeName = mesh.shapeName;
 	for (int i = 0; i < mesh.nVerts; ++i) {
-		auto p = Local(i, mesh.verts[i], mesh.xformModelToMesh);
+		// Transform only the displacement so untouched local coordinates stay exact.
+		auto p = mesh.verts[i] + mesh.xformModelToMesh.ApplyTransformToDiff(result[i] - source[i]);
 		if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
 			return false;
 		if (p != mesh.verts[i]) {
@@ -48,6 +49,62 @@ bool Session::Changes(const Mesh& mesh, const Faces& faces, UndoStateShape& chan
 		}
 	}
 	return true;
+}
+
+bool ProjectionBatch::Add(const Mesh& mesh) {
+	if (!mesh.verts || !mesh.tris || mesh.nVerts <= 0 || mesh.nTris <= 0)
+		return false;
+	Target target;
+	target.name = mesh.shapeName;
+	target.source = ReadMesh(mesh, 1);
+	const auto& points = target.source.vertices;
+	target.normals.resize(points.size());
+	for (auto f : target.source.faces) {
+		if (std::max({f.p1, f.p2, f.p3}) >= points.size())
+			return false;
+		auto n = f.trinormal(points.data());
+		for (auto i : {f.p1, f.p2, f.p3})
+			target.normals[i] += n;
+	}
+	for (auto& n : target.normals)
+		if (!n.IsZero())
+			n.Normalize();
+	if (mesh.mask)
+		target.mask.assign(mesh.mask.get(), mesh.mask.get() + mesh.nVerts);
+	targets.push_back(std::move(target));
+	results.clear();
+	return true;
+}
+
+Status ProjectionBatch::Project(const ProjectionSurface& body, const PathOptions& options) {
+	std::vector<Points> next(targets.size());
+	for (size_t i = 0; i < targets.size(); ++i) {
+		const auto& t = targets[i];
+		if (auto status = body.ProjectVertices(t.source.vertices, t.normals, t.mask, options, next[i]); !status)
+			return status;
+	}
+	results.swap(next);
+	return {};
+}
+
+bool ProjectionBatch::Changes(const std::vector<Mesh*>& meshes, std::vector<UndoStateShape>& changes) const {
+	if (meshes.size() != targets.size() || results.size() != targets.size())
+		return false;
+	std::vector<UndoStateShape> next;
+	for (size_t i = 0; i < targets.size(); ++i) {
+		const auto& t = targets[i];
+		auto mesh = meshes[i];
+		if (!mesh || mesh->shapeName != t.name || !MeshChanges(*mesh, t.source.faces, t.source.vertices, results[i], next.emplace_back()))
+			return false;
+		if (next.back().pointStartState.empty())
+			next.pop_back();
+	}
+	changes.swap(next);
+	return true;
+}
+
+bool Session::Changes(const Mesh& mesh, const Faces& faces, UndoStateShape& change) const {
+	return MeshChanges(mesh, faces, cage.Rest(), Result(), change);
 }
 
 Status Session::Place(const Grid& placement, const Points& rest) {
