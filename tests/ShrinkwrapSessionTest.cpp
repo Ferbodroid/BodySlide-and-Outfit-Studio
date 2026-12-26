@@ -230,6 +230,8 @@ TEST_CASE("Shrinkwrap point selection and projection modes", "[shrinkwrap]") {
 	SelectControl(selected, 3, false, false);
 	SelectControl(selected, 4, true, false);
 	SelectControl(selected, 4, true, false);
+	REQUIRE(selected == std::vector<size_t>{3});
+	SelectControl(selected, 4, true, false);
 	REQUIRE(selected == std::vector<size_t>{3, 4});
 	SelectControl(selected, 3, false, true);
 	REQUIRE(selected == std::vector<size_t>{4});
@@ -357,9 +359,16 @@ TEST_CASE("Direct shrinkwrap projects independent vertices and keeps misses and 
 	REQUIRE(body.ProjectVertices(source, {}, {}, o, result));
 	REQUIRE(result == source);
 	o.direction = Direction::SourceNormal;
+	o.ray.direction = AABBTree::RayDirection::Both;
 	REQUIRE_FALSE(body.ProjectVertices(source, {}, {}, o, result));
-	REQUIRE_FALSE(body.ProjectVertices(source, {{0, 0, -1}, {}, {}, {}}, {}, o, result));
-	REQUIRE(result == source);
+	REQUIRE(body.ProjectVertices(source, {{0, 0, -1}, {}, {}, {}}, {}, o, result));
+	CHECK(result[0].z == -.75f);
+	for (size_t i = 1; i < source.size(); ++i)
+		CHECK(result[i] == source[i]);
+	auto prior = result;
+	REQUIRE_FALSE(body.ProjectVertices(source, {{NAN, 0, 0}, {}, {}, {}}, {}, o, result));
+	CHECK(result == prior);
+	result = source;
 	o.direction = Direction::Nearest;
 	REQUIRE_FALSE(body.ProjectVertices(source, {}, {0, 0, 0, 2}, o, result));
 	REQUIRE(result == source);
@@ -394,6 +403,14 @@ TEST_CASE("Shrinkwrap previews and commits selected meshes as one edit without a
 	options.ray.maxDistance = 10;
 	REQUIRE(batch.Project(body, options));
 	auto initial = batch.Result(0);
+	CHECK_FALSE(batch.Add(a));
+	REQUIRE(batch.Project(body, options, .5f));
+	CHECK(batch.Result(0)[0] == band[0]);
+	CHECK(batch.Result(0)[1].z == -.25f);
+	CHECK(batch.Result(0)[2].z == -.5f);
+	REQUIRE_FALSE(batch.Project(body, options, 1.5f));
+	CHECK(batch.Result(0)[2].z == -.5f);
+	REQUIRE(batch.Project(body, options));
 	CHECK(initial[0] == band[0]);
 	CHECK(initial[1].z == -.5f);
 	CHECK(batch.Result(1)[1].z == 0);
@@ -435,6 +452,108 @@ TEST_CASE("Shrinkwrap previews and commits selected meshes as one edit without a
 	REQUIRE(batch.Project(body, options));
 	REQUIRE(batch.Changes({&a, &b}, changes));
 	CHECK(changes.empty());
+}
+
+TEST_CASE("Cage picks and through-selection handle coincident controls and reversed boxes", "[shrinkwrap]") {
+	const std::vector<ScreenControl> points{{2, 20, 30, .5f}, {1, 20, 30, -.5f}, {3, 24, 31, 0}, {0, 100, 50, 0}};
+	CHECK(PickControl(points, 20, 30, 9) == 1);
+	CHECK(PickControl(points, 20, 30, 9, 1) == 2);
+	CHECK(PickControl(points, 20, 30, 9, 2) == 3);
+	CHECK(PickControl(points, 20, 30, 9, 3) == 1);
+	CHECK(PickControl(points, 20, 60, 9) == -1);
+	auto hits = BoxHits(points, 20, 30, 10, 40);
+	CHECK(hits == std::vector<size_t>{2, 1});
+	CHECK(BoxHits(points, 10, 40, 20, 30) == hits);
+	CHECK(SelectControls({0, 1}, hits, Selection::Replace, 4) == hits);
+	CHECK(SelectControls({0, 1}, hits, Selection::Add, 4) == std::vector<size_t>{0, 1, 2});
+	CHECK(SelectControls({0, 1}, hits, Selection::Subtract, 4) == std::vector<size_t>{0});
+	CHECK(SelectControls({0, 1}, hits, Selection::Invert, 4) == std::vector<size_t>{0, 2});
+	CHECK(SelectControls({0}, {}, Selection::Replace, 4).empty());
+
+	Lattice cage;
+	Grid grid;
+	grid.count = {3, 4, 5};
+	REQUIRE(cage.ResetGrid(grid, band));
+	std::vector<size_t> active{cage.Index(0, 0, 0)};
+	SelectRing(active, cage, grid, true);
+	CHECK(active == std::vector<size_t>{0, 1, 3, 12});
+	SelectRing(active, cage, grid, false);
+	CHECK(active == std::vector<size_t>{0});
+	active = {cage.Index(1, 1, 1)};
+	SelectRing(active, cage, grid, true);
+	CHECK(active.size() == 7);
+}
+
+TEST_CASE("Local cage history and mask apply to complete lattice results", "[shrinkwrap]") {
+	Session s;
+	CageHistory history;
+	REQUIRE(s.Place({}, band));
+	auto start = s.cage.Controls();
+	REQUIRE(s.cage.Edit({0, 1, 2, 3, 4, 5, 6, 7}, {0, 0, .5f}));
+	auto moved = s.cage.Controls();
+	history.Record(start, moved);
+	std::vector<float> mask{1, .5f, 0, 0, .25f, 1};
+	REQUIRE(s.Evaluate(Preview::Cage, 1, {}, nullptr, {}, mask));
+	auto expected = s.Result();
+	CHECK(expected[0] == band[0]);
+	CHECK(expected[1].z == .25f);
+	CHECK(expected[2].z == .5f);
+	CHECK(expected[4].z == .375f);
+	CHECK(expected[5] == band[5]);
+	REQUIRE_FALSE(s.Evaluate(Preview::Cage, 1, {}, nullptr, {}, {1}));
+	CHECK(s.Result() == expected);
+	REQUIRE(history.Step(s.cage, false));
+	CHECK(s.cage.Controls() == start);
+	CHECK_FALSE(history.Step(s.cage, false));
+	REQUIRE(history.Step(s.cage, true));
+	CHECK(s.cage.Controls() == moved);
+	REQUIRE(history.Step(s.cage, false));
+	REQUIRE(s.cage.Edit({0}, {0, 1, 0}));
+	history.Record(start, s.cage.Controls());
+	CHECK_FALSE(history.Step(s.cage, true));
+
+	s.cage.ResetEdits();
+	Region r;
+	r.indices = {0, 1};
+	r.mode = Mode::Snap;
+	REQUIRE(s.Bind(r, plane, 3));
+	s.regions.push_back(std::move(r));
+	REQUIRE(s.Evaluate(Preview::Attached, 1, plane, nullptr, {}, mask));
+	CHECK(s.Result()[0] == band[0]);
+	CHECK(s.Result()[1].z == -.5f);
+	REQUIRE(s.Slice(faces, 0, 2, -1, 3));
+	ProjectionSurface body;
+	REQUIRE(body.Reset(plane));
+	PathOptions opt;
+	opt.direction = Direction::Nearest;
+	REQUIRE(s.Evaluate(Preview::Sections, 1, plane, &body, opt, mask));
+	CHECK(s.Result()[5] == band[5]);
+	CHECK(s.Result()[4].z == -.75f);
+}
+
+TEST_CASE("Cage views frame off-center controls and produce usable pick rays", "[shrinkwrap]") {
+	GLSurface view;
+	view.mFov = 65;
+	for (bool perspective : {true, false})
+		for (auto name : {"front", "right", "top", "back", "left", "bottom"})
+			for (float scale : {1.f, .0005f}) {
+				CAPTURE(perspective, name, scale);
+				view.SetPerspective(perspective);
+				REQUIRE(view.SetViewPreset(name));
+				Points points = band;
+				for (auto& p : points)
+					p = Vector3(3, 4, -2) + p * scale;
+				FrameTarget(view, points, 800, 600);
+				for (auto p : points) {
+					float x, y, z;
+					REQUIRE(view.ProjectPointToViewport(p, x, y, &z));
+					CHECK((x >= 0 && x <= 800 && y >= 0 && y <= 600));
+					CHECK(std::abs(z) <= 1);
+				}
+				Vector3 ray, nearPoint;
+				view.GetPickRay(400, 300, nullptr, ray, nearPoint);
+				CHECK(std::abs(ray.length() - 1) < .001f);
+			}
 }
 
 } // namespace

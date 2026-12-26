@@ -189,6 +189,10 @@ Status ProjectionSurface::ProjectVertices(const Points& source, const Points& no
 			return {Error::Weight, i};
 		if (m == 1)
 			continue;
+		// An isolated vertex or opposing incident faces have no cast direction.
+		// Treat this vertex as a miss without discarding the other shapes.
+		if (o.direction == Direction::SourceNormal && normals[i].IsZero())
+			continue;
 		Vector3 normal;
 		auto status = Project(projected[i], normal, o, normals, i);
 		if (status.error == Error::Miss)

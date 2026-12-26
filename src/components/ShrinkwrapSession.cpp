@@ -12,7 +12,7 @@ namespace AdaptiveShrinkwrap {
 Surface ReadMesh(const Mesh& mesh, uint64_t key) {
 	Surface s;
 	s.key = key;
-	if (mesh.nTris <= 0 || mesh.nVerts <= 0)
+	if (mesh.nTris <= 0 || mesh.nVerts <= 0 || !mesh.tris || !mesh.verts)
 		return s;
 	s.faces.assign(mesh.tris.get(), mesh.tris.get() + mesh.nTris);
 	s.vertices.reserve(mesh.nVerts);
@@ -52,6 +52,8 @@ static bool MeshChanges(const Mesh& mesh, const Faces& faces, const Points& sour
 }
 
 bool ProjectionBatch::Add(const Mesh& mesh) {
+	if (std::any_of(targets.begin(), targets.end(), [&](const Target& t) { return t.name == mesh.shapeName; }))
+		return false;
 	if (!mesh.verts || !mesh.tris || mesh.nVerts <= 0 || mesh.nTris <= 0)
 		return false;
 	Target target;
@@ -76,12 +78,20 @@ bool ProjectionBatch::Add(const Mesh& mesh) {
 	return true;
 }
 
-Status ProjectionBatch::Project(const ProjectionSurface& body, const PathOptions& options) {
+Status ProjectionBatch::Project(const ProjectionSurface& body, const PathOptions& options, float influence) {
+	if (!(influence >= 0 && influence <= 1))
+		return {Error::Weight};
 	std::vector<Points> next(targets.size());
 	for (size_t i = 0; i < targets.size(); ++i) {
 		const auto& t = targets[i];
 		if (auto status = body.ProjectVertices(t.source.vertices, t.normals, t.mask, options, next[i]); !status)
 			return status;
+		if (influence < 1) {
+			for (size_t j = 0; j < next[i].size(); ++j) {
+				const auto& p = t.source.vertices[j];
+				next[i][j] = p + (next[i][j] - p) * influence;
+			}
+		}
 	}
 	results.swap(next);
 	return {};
@@ -184,12 +194,25 @@ Status Session::Slice(const Faces& faces, int length, int depth, int sign, int c
 	return {};
 }
 
-Status Session::Evaluate(Preview preview, float strength, const Surface& reference, const ProjectionSurface* body, PathOptions options) {
+Status Session::Evaluate(Preview preview, float strength, const Surface& reference, const ProjectionSurface* body, PathOptions options,
+						 const std::vector<float>& mask) {
+	if (!mask.empty() && mask.size() != cage.Rest().size())
+		return {Error::Count};
+	for (size_t i = 0; i < mask.size(); ++i)
+		if (!(mask[i] >= 0 && mask[i] <= 1))
+			return {Error::Weight, i};
+	// Mask the complete displacement, even when attachments or the path move
+	// a vertex independently of the cage. Always start from the captured rest pose.
+	auto publish = [&]() -> Status {
+		if (!mask.empty())
+			return Blend(result, cage.Rest(), mask);
+		return {};
+	};
 	if (auto status = cage.Evaluate(guide, strength); !status)
 		return status;
 	if (preview == Preview::Cage) {
 		result.swap(guide);
-		return {};
+		return publish();
 	}
 	weights.assign(guide.size(), 0);
 	goals.resize(guide.size());
@@ -218,11 +241,13 @@ Status Session::Evaluate(Preview preview, float strength, const Surface& referen
 	}
 	if (preview == Preview::Sections) {
 		options.cageRotation = grid.rotation;
-		return path.Evaluate(guide, goals, weights, body, normals, options, result, report);
+		if (auto status = path.Evaluate(guide, goals, weights, body, normals, options, result, report); !status)
+			return status;
+		return publish();
 	}
 	if (auto status = Blend(guide, goals, weights); !status)
 		return status;
 	result.swap(guide);
-	return {};
+	return publish();
 }
 } // namespace AdaptiveShrinkwrap

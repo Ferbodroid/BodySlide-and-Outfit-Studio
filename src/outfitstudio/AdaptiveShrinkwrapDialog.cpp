@@ -10,6 +10,7 @@ See the included LICENSE file
 #include "project/ProjectOperations.h"
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <wx/display.h>
 #include <wx/scrolwin.h>
 #include <wx/wx.h>
@@ -39,11 +40,22 @@ class ShrinkwrapDialog final : public wxDialog {
 		return index == wxNOT_FOUND ? Direction::None : modes[index];
 	}
 	void CastGuide();
-	wxCheckBox *lattice, *showSurface;
+	wxCheckBox *lattice, *showSurface, *useMask;
 	bool Direct() const { return !lattice->IsChecked(); }
 	Session session;
 	const Faces& faces;
+	const std::vector<float> noMask;
 	std::vector<size_t> masked, selected;
+	CageHistory history;
+	bool selecting = false, boxing = false, boxTool = false;
+	bool addSelection = false, subtractSelection = false;
+	wxPoint anchor;
+	int pressed = -1;
+	std::vector<ScreenControl> ScreenPoints();
+	void BoxOutline();
+	void SelectAll(Selection mode);
+	void EndSelection(bool cancel);
+	void SetBoxTool(bool active);
 	Surface attachment;
 	ProjectionSurface projection;
 	int prepared = -1;
@@ -59,6 +71,7 @@ class ShrinkwrapDialog final : public wxDialog {
 	void NavigationEnd();
 	void Key(wxKeyEvent& e);
 	wxButton* apply;
+	Spin* projectionInfluence;
 	Spin *center[3], *angles[3], *size[3], *resolution[3], *axis[3], *falloff, *strength, *influence, *reach, *rows, *distance, *offset;
 	wxScrolledWindow* panel;
 	wxBoxSizer* controls;
@@ -122,7 +135,7 @@ class ShrinkwrapDialog final : public wxDialog {
 	void Down(wxMouseEvent&);
 	void Motion(wxMouseEvent&);
 	void Finish(bool cancel);
-	int Hit(wxPoint pos);
+	int Hit(wxPoint pos, int after = -1);
 	Vector3 World(Vector3 p) const { return session.grid.center + session.grid.rotation * p; }
 
 public:
@@ -189,7 +202,7 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent, wxGLPanel& source, const st
 	context = std::make_unique<wxGLContext>(canvas, nullptr, &GLSurface::GetGLContextAttribs());
 	left->Add(canvas, 1, wxEXPAND);
 	canvas->SetMinSize(wxSize(1, 1));
-	canvas->SetToolTip(_("Shift-click adds, Ctrl-click toggles. Esc cancels a drag.\nRight drag orbits, middle drag pans. Shift-wheel zooms finely."));
+	canvas->SetToolTip(_("Right drag orbits, middle drag pans. Shift-wheel zooms finely."));
 	selectionLabel = new wxStaticText(this, wxID_ANY, _("Selected: 0"));
 	message = new wxStaticText(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
 	message->SetMinSize(wxSize(1, -1));
@@ -240,6 +253,8 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent, wxGLPanel& source, const st
 	side = Choice(_("Faces"), {_("Both"), _("Front"), _("Back")});
 	distance = Number(Row(_("Max distance")), 10, .0001, 100000);
 	offset = Number(Row(_("Offset")), 0, -100000, 100000, .01);
+	projectionInfluence = Number(Row(_("Influence")), 1, 0, 1, .05);
+	projectionInfluence->SetToolTip(_("Blend with the original shape. Full projection can flatten thick details."));
 	preserve = Check(_("Preserve Shape"), false);
 	preserve->Disable();
 	lattice = Check(_("Edit lattice and attachments"), false);
@@ -260,6 +275,8 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent, wxGLPanel& source, const st
 	preview = Choice(_("Preview"), {_("Lattice only"), _("Lattice + attachments"), _("Section path")});
 	Heading(_("Lattice"));
 	showCage = Check(_("Show cage"), true);
+	useMask = Check(_("Respect vertex mask"), true);
+	useMask->SetToolTip(_("Protect masked vertices during lattice and attachment edits."));
 	operation = Choice(_("Transform"), {_("Move"), _("Rotate"), _("Scale")});
 	localAxes = Check(_("Use lattice axes"), true);
 	const wxArrayString axes{_("U"), _("V"), _("W")};
@@ -273,13 +290,25 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent, wxGLPanel& source, const st
 	layer = Choice(_("Layer axis"), axes);
 	layer->SetToolTip(_("Select a point, then select every point on the same plane across the highlighted cage axis."));
 	auto row = Row({});
+	Button(row, _("Select all"), [this] { SelectAll(Selection::Replace); });
 	Button(row, _("Select layer"), [this] { SelectLayer(); });
 	Button(row, _("Clear selection"), [this] {
 		selected.clear();
 		Draw();
 	});
+	row = Row({});
+	Button(row, _("Undo edit"), [this] {
+		if (history.Step(session.cage, false))
+			PreviewResult();
+	});
+	Button(row, _("Redo edit"), [this] {
+		if (history.Step(session.cage, true))
+			PreviewResult();
+	});
 	Button(row, _("Reset edits"), [this] {
+		auto old = session.cage.Controls();
 		session.cage.ResetEdits();
+		history.Record(old, session.cage.Controls());
 		PreviewResult();
 	});
 	strength = Number(Row(_("Strength")), 1, 0, 1, .05);
@@ -373,13 +402,22 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent, wxGLPanel& source, const st
 		}
 	});
 	canvas->Bind(wxEVT_MOTION, &ShrinkwrapDialog::Motion, this);
-	canvas->Bind(wxEVT_LEFT_UP, [this](wxMouseEvent&) { Finish(false); });
+	canvas->Bind(wxEVT_LEFT_UP, [this](wxMouseEvent& e) {
+		if (selecting) {
+			last = e.GetPosition();
+			boxing |= std::max(std::abs(last.x - anchor.x), std::abs(last.y - anchor.y)) >= FromDIP(4);
+			EndSelection(false);
+		}
+		else
+			Finish(false);
+	});
 	canvas->Bind(wxEVT_MOUSE_CAPTURE_LOST, [this](wxMouseCaptureLostEvent&) {
 		navigation = wxMOUSE_BTN_NONE;
+		EndSelection(true);
 		Finish(true);
 	});
 	canvas->Bind(wxEVT_MOUSEWHEEL, [this](wxMouseEvent& e) {
-		if (target && !dragging) {
+		if (target && !dragging && !selecting) {
 			fitted = false;
 			ZoomTarget(view, e.GetWheelRotation(), e.ShiftDown());
 			Draw();
@@ -387,7 +425,7 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent, wxGLPanel& source, const st
 	});
 	for (auto event : {wxEVT_MIDDLE_DOWN, wxEVT_RIGHT_DOWN})
 		canvas->Bind(event, [this](wxMouseEvent& e) {
-			if (!target || dragging || navigation != wxMOUSE_BTN_NONE)
+			if (!target || dragging || selecting || navigation != wxMOUSE_BTN_NONE)
 				return;
 			canvas->SetFocus();
 			last = e.GetPosition();
@@ -403,14 +441,14 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent, wxGLPanel& source, const st
 	// wx suppresses CHAR_HOOK during capture. The focused canvas still gets KEY_DOWN.
 	canvas->Bind(wxEVT_KEY_DOWN, &ShrinkwrapDialog::Key, this);
 	fit->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-		if (target && !dragging) {
+		if (target && !dragging && !selecting) {
 			Frame();
 			Draw();
 			canvas->Refresh(false);
 		}
 	});
 	apply->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-		if (!dragging && apply->IsEnabled())
+		if (!dragging && !selecting && apply->IsEnabled())
 			EndModal(wxID_OK);
 	});
 	panel->Bind(wxEVT_CHOICE, [this](wxCommandEvent& e) {
@@ -459,7 +497,18 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent, wxGLPanel& source, const st
 			projectionDirection->GetContainingSizer()->ShowItems(Direct());
 			direction->GetContainingSizer()->ShowItems(!Direct());
 			preserve->Show(Direct());
+			projectionInfluence->GetContainingSizer()->ShowItems(Direct());
 			latticeControls->ShowItems(!Direct());
+			useMask->Show(!Direct() && !masked.empty());
+			SetBoxTool(false);
+			if (!Direct()) {
+				canvas->SetFocus();
+				canvas->SetToolTip(_("Drag to select. Shift adds, Ctrl subtracts. Shift-click toggles, Alt-click cycles. B skips handles.\n"
+									 "A selects all, Alt+A clears, Ctrl+I inverts, Ctrl+numpad +/- grows or shrinks.\n"
+									 "Numpad 1/3/7 sets the view, 5 toggles perspective. Ctrl+Z undoes a cage edit. Esc cancels a drag."));
+			}
+			else
+				canvas->SetToolTip(_("Right drag orbits, middle drag pans. Shift-wheel zooms finely."));
 			selectionLabel->Show(!Direct());
 			panel->Layout();
 			panel->FitInside();
@@ -470,11 +519,16 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent, wxGLPanel& source, const st
 			if (!Direct() && session.cage.Rest().empty())
 				return Place(batch.Source(0).vertices);
 		}
-		else if (e.GetEventObject() != showSurface)
+		else if (e.GetEventObject() == showCage) {
+			SetBoxTool(false);
+			hover = -1;
+			return Draw();
+		}
+		else if (e.GetEventObject() != showSurface && e.GetEventObject() != useMask)
 			return Draw();
 		PreviewResult();
 	});
-	for (auto field : {strength, influence, distance, offset, axis[0], axis[1], axis[2]}) {
+	for (auto field : {strength, influence, projectionInfluence, distance, offset, axis[0], axis[1], axis[2]}) {
 		auto update = [this](wxCommandEvent&) { PreviewResult(); };
 		field->Bind(wxEVT_TEXT, update);
 		field->Bind(wxEVT_SPINCTRLDOUBLE, update);
@@ -489,6 +543,9 @@ void ShrinkwrapDialog::Frame() {
 	Points points;
 	for (auto m : previews)
 		points.insert(points.end(), m->verts.get(), m->verts.get() + m->nVerts);
+	if (!Direct() && showCage->IsChecked())
+		for (auto p : session.cage.Controls())
+			points.push_back(World(p));
 	FrameTarget(view, points, sz.x, sz.y);
 	fitted = true;
 }
@@ -500,14 +557,64 @@ void ShrinkwrapDialog::NavigationEnd() {
 }
 
 void ShrinkwrapDialog::Key(wxKeyEvent& e) {
-	if (e.GetKeyCode() != WXK_ESCAPE) {
+	int key = e.GetKeyCode();
+	if (key == WXK_ESCAPE) {
+		if (selecting)
+			EndSelection(true);
+		else if (dragging)
+			Finish(true);
+		else if (navigation != wxMOUSE_BTN_NONE)
+			NavigationEnd();
+		else if (boxTool)
+			SetBoxTool(false);
+		else
+			EndModal(wxID_CANCEL);
+		return;
+	}
+	// Do not intercept typing, clipboard shortcuts or spin control undo.
+	if (Direct() || !target || !canvas->HasFocus() || !showCage->IsChecked() || selecting || dragging || navigation != wxMOUSE_BTN_NONE) {
 		e.Skip();
 		return;
 	}
-	if (dragging)
-		Finish(true);
-	else if (navigation != wxMOUSE_BTN_NONE)
-		NavigationEnd();
+	if (key == WXK_NUMPAD1 || key == WXK_NUMPAD3 || key == WXK_NUMPAD7 || key == WXK_NUMPAD5) {
+		if (key == WXK_NUMPAD5)
+			view.SetPerspective(!view.perspective);
+		else {
+			bool reverse = e.ControlDown();
+			if (key == WXK_NUMPAD1)
+				view.SetViewPreset(reverse ? "back" : "front");
+			else if (key == WXK_NUMPAD3)
+				view.SetViewPreset(reverse ? "left" : "right");
+			else
+				view.SetViewPreset(reverse ? "bottom" : "top");
+			view.SetPerspective(false);
+		}
+		hover = -1;
+		Frame();
+		Draw();
+	}
+	else if (key == 'A' && !e.ControlDown()) {
+		if (e.AltDown()) {
+			selected.clear();
+			Draw();
+		}
+		else
+			SelectAll(Selection::Replace);
+	}
+	else if (key == 'I' && e.ControlDown())
+		SelectAll(Selection::Invert);
+	else if ((key == WXK_NUMPAD_ADD || key == WXK_NUMPAD_SUBTRACT) && e.ControlDown()) {
+		SelectRing(selected, session.cage, session.grid, key == WXK_NUMPAD_ADD);
+		Draw();
+	}
+	else if (key == 'B' && !e.ControlDown() && !e.IsAutoRepeat())
+		SetBoxTool(!boxTool);
+	else if ((key == 'Z' || key == 'Y') && e.ControlDown()) {
+		if (history.Step(session.cage, key == 'Y' || e.ShiftDown()))
+			PreviewResult();
+	}
+	else
+		e.Skip();
 }
 
 void ShrinkwrapDialog::Place(const Points& rest) {
@@ -523,12 +630,17 @@ void ShrinkwrapDialog::Place(const Points& rest) {
 	grid.falloff = falloff->GetValue();
 	if (!session.Place(grid, rest))
 		return ErrorText(_("Invalid cage or target geometry."));
+	history = {};
 	selected.clear();
 	hover = -1;
 	if (target)
 		view.ClearOverlays();
 	handleType = -1;
 	Slice(true);
+	if (target && fitted) {
+		Frame();
+		Draw();
+	}
 }
 void ShrinkwrapDialog::SelectLayer() {
 	if (selected.empty())
@@ -711,10 +823,10 @@ void ShrinkwrapDialog::PreviewResult() {
 	if (projecting)
 		view.GetMesh("projection")->bVisible = showSurface->IsChecked() && (!showAttachment || id != ref);
 	if (Direct()) {
-		if (!batch.Project(projection, options))
+		if (!batch.Project(projection, options, projectionInfluence->GetValue()))
 			return fail(_("Check the projection direction and mesh normals."));
 	}
-	else if (!session.Evaluate(mode, strength->GetValue(), attachment, &projection, options))
+	else if (!session.Evaluate(mode, strength->GetValue(), attachment, &projection, options, useMask->IsChecked() ? batch.Mask(0) : noMask))
 		return fail(_("Check the attachment and sections."));
 
 	bool moved = false;
@@ -723,8 +835,8 @@ void ShrinkwrapDialog::PreviewResult() {
 		UpdatePreview(j, result);
 		moved |= result != batch.Source(j).vertices;
 	}
-	if (Direct() && !moved) {
-		ErrorText(_("No vertices moved."));
+	if (!moved) {
+		ErrorText(Direct() ? _("No vertices moved.") : wxString{});
 		return Draw();
 	}
 	message->SetLabel("");
@@ -969,6 +1081,7 @@ void ShrinkwrapDialog::Draw() {
 		selectionLabel->SetLabel(label);
 	if (!dragging)
 		Gizmo();
+	BoxOutline();
 	view.RenderOneFrame();
 }
 
@@ -976,7 +1089,7 @@ void ShrinkwrapDialog::Gizmo() {
 	for (int k = 0; k < 3; ++k)
 		if (auto m = view.GetOverlay("axis" + std::to_string(k)))
 			m->bVisible = false;
-	if (selected.empty() || Direct() || !showCage->IsChecked())
+	if (boxing || selected.empty() || Direct() || !showCage->IsChecked())
 		return;
 	auto previous = pivot;
 	pivot = {};
@@ -1015,36 +1128,90 @@ void ShrinkwrapDialog::Gizmo() {
 	handleType = type;
 }
 
-int ShrinkwrapDialog::Hit(wxPoint pos) {
-	if (Direct())
+std::vector<ScreenControl> ShrinkwrapDialog::ScreenPoints() {
+	std::vector<ScreenControl> points;
+	const auto& controls = session.cage.Controls();
+	points.reserve(controls.size());
+	for (size_t i = 0; i < controls.size(); ++i) {
+		float x, y, z;
+		if (view.ProjectPointToViewport(World(controls[i]), x, y, &z) && z >= -1 && z <= 1)
+			points.push_back({i, x, y, z});
+	}
+	return points;
+}
+
+int ShrinkwrapDialog::Hit(wxPoint pos, int after) {
+	if (Direct() || !showCage->IsChecked())
 		return -1;
-	int nearest = -1;
-	float best = float(FromDIP(9) * FromDIP(9)), depth = 2;
-	if (showCage->IsChecked())
-		for (size_t i = 0; i < session.cage.Controls().size(); ++i) {
-			float x, y, z;
-			if (!view.ProjectPointToViewport(World(session.cage.Controls()[i]), x, y, &z) || z < -1 || z > 1)
-				continue;
-			float d = (x - pos.x) * (x - pos.x) + (y - pos.y) * (y - pos.y);
-			if (d < best || (d == best && z < depth)) {
-				best = d;
-				depth = z;
-				nearest = int(i);
-			}
+	return PickControl(ScreenPoints(), pos.x, pos.y, FromDIP(9), after);
+}
+
+void ShrinkwrapDialog::SetBoxTool(bool active) {
+	boxTool = active;
+	canvas->SetCursor(wxCursor(active ? wxCURSOR_CROSS : wxCURSOR_ARROW));
+}
+
+void ShrinkwrapDialog::SelectAll(Selection mode) {
+	auto count = session.cage.Controls().size();
+	std::vector<size_t> all(count);
+	std::iota(all.begin(), all.end(), size_t(0));
+	selected = SelectControls(selected, all, mode, count);
+	Draw();
+}
+
+void ShrinkwrapDialog::BoxOutline() {
+	Points edges;
+	if (boxing) {
+		// Draw in the same GL overlay pass as the points. Unproject to a
+		// constant depth to keep the rectangle fixed in viewport pixels.
+		auto size = canvas->GetClientSize();
+		glm::mat4 projection, model;
+		view.ComputeCameraMatrices(float(size.x) / size.y, projection, model);
+		auto inverse = glm::inverse(projection * model);
+		auto corner = [&](int x, int y) {
+			auto p = inverse * glm::vec4(2.f * x / size.x - 1, 1 - 2.f * y / size.y, .9f, 1.f);
+			return Vector3(p.x, p.y, p.z) / p.w;
+		};
+		auto a = corner(anchor.x, anchor.y), b = corner(last.x, anchor.y);
+		auto c = corner(last.x, last.y), d = corner(anchor.x, last.y);
+		edges = {a, b, b, c, c, d, d, a};
+	}
+	Segments("box", edges, subtractSelection ? Vector3(1, .35f, .2f) : Vector3(1, 1, 1));
+	if (auto box = view.GetOverlay("box"))
+		box->overlayLayer = 11;
+}
+
+void ShrinkwrapDialog::EndSelection(bool cancel) {
+	if (!selecting)
+		return;
+	if (!cancel) {
+		if (boxing) {
+			auto hits = BoxHits(ScreenPoints(), anchor.x, anchor.y, last.x, last.y);
+			auto mode = subtractSelection ? Selection::Subtract : addSelection ? Selection::Add : Selection::Replace;
+			selected = SelectControls(selected, hits, mode, session.cage.Controls().size());
 		}
-	return nearest;
+		else
+			SelectControl(selected, pressed, addSelection, subtractSelection);
+	}
+	selecting = boxing = false;
+	SetBoxTool(false);
+	if (canvas->HasCapture())
+		canvas->ReleaseMouse();
+	Draw();
 }
 
 void ShrinkwrapDialog::Down(wxMouseEvent& e) {
-	if (!target || dragging || navigation != wxMOUSE_BTN_NONE || Direct() || !showCage->IsChecked())
+	if (!target || dragging || selecting || navigation != wxMOUSE_BTN_NONE || Direct() || !showCage->IsChecked() || session.cage.Controls().empty())
 		return;
 	const bool ctrl = e.ControlDown() || wxGetKeyState(WXK_CONTROL);
 	const bool shift = e.ShiftDown() || wxGetKeyState(WXK_SHIFT);
-	int i = Hit(e.GetPosition());
+	int after = e.AltDown() && !selected.empty() ? int(selected.back()) : -1;
+	int i = Hit(e.GetPosition(), after);
 	canvas->SetFocus();
 	Vector3 hit, normal;
 	Mesh* m = nullptr;
-	if (i < 0 && !selected.empty() && !shift && !ctrl && view.CollideOverlay(e.GetX(), e.GetY(), hit, normal, &m) && m && m->shapeName.find("axis") == 0) {
+	if (!boxTool && !e.AltDown() && i < 0 && !selected.empty() && !shift && !ctrl
+		&& view.CollideOverlay(e.GetX(), e.GetY(), hit, normal, &m) && m && m->shapeName.find("axis") == 0) {
 		// Run the existing transform brush only on selected lattice controls.
 		int k = m->shapeName.back() - '0';
 		pick = {};
@@ -1077,9 +1244,15 @@ void ShrinkwrapDialog::Down(wxMouseEvent& e) {
 		canvas->CaptureMouse();
 		return;
 	}
-	SelectControl(selected, i, shift, ctrl);
+	// Delay replacement until release. Escape and capture loss leave the
+	// original selection intact, even if the drag began over a control.
+	selecting = true;
+	anchor = last = e.GetPosition();
+	addSelection = shift;
+	subtractSelection = ctrl;
+	pressed = i;
 	hover = -1;
-	Draw();
+	canvas->CaptureMouse();
 }
 
 void ShrinkwrapDialog::Motion(wxMouseEvent& e) {
@@ -1087,6 +1260,15 @@ void ShrinkwrapDialog::Motion(wxMouseEvent& e) {
 		return;
 	auto pos = e.GetPosition(), delta = pos - last;
 	last = pos;
+	if (selecting) {
+		if (!e.LeftIsDown())
+			return EndSelection(true);
+		if (boxing || std::max(std::abs(last.x - anchor.x), std::abs(last.y - anchor.y)) >= FromDIP(4)) {
+			boxing = true;
+			Draw();
+		}
+		return;
+	}
 	if (dragging) {
 		auto current = pick;
 		if (!view.CollidePlane(pos.x, pos.y, current.origin, pick.normal, pivot.dot(pick.normal)))
@@ -1136,6 +1318,8 @@ void ShrinkwrapDialog::Finish(bool cancel) {
 	brush.strokeEnd(&handles, stroke.usss.front());
 	if (cancel)
 		session.cage.SetControls(before);
+	else
+		history.Record(before, session.cage.Controls());
 	PreviewResult();
 }
 

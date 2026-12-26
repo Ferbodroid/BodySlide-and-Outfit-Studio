@@ -28,7 +28,8 @@ class ProjectionBatch {
 public:
 	bool Add(const Mesh& mesh);
 	size_t Size() const { return targets.size(); }
-	Status Project(const ProjectionSurface& body, const PathOptions& options);
+	Status Project(const ProjectionSurface& body, const PathOptions& options, float influence = 1);
+	const std::vector<float>& Mask(size_t i) const { return targets[i].mask; }
 	const Surface& Source(size_t i) const { return targets[i].source; }
 	const Points& Result(size_t i) const { return results[i]; }
 	bool Changes(const std::vector<Mesh*>& meshes, std::vector<UndoStateShape>& changes) const;
@@ -62,7 +63,8 @@ public:
 	Status Bind(Region& region, const Surface& reference, float distance);
 	// Slice an open, approximately straight band along one cage axis.
 	Status Slice(const Faces& faces, int length, int depth, int sign, int count);
-	Status Evaluate(Preview preview, float strength, const Surface& reference, const ProjectionSurface* body, PathOptions options);
+	Status Evaluate(Preview preview, float strength, const Surface& reference, const ProjectionSurface* body, PathOptions options,
+					const std::vector<float>& mask = {});
 	const Points& Result() const { return result; }
 	bool Changes(const Mesh& mesh, const Faces& faces, UndoStateShape& change) const;
 };
