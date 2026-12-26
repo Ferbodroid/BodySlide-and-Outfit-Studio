@@ -40,35 +40,34 @@ TEST_CASE("Shrinkwrap configuration selects the evaluator without losing compari
 	pin.indices = s.sections.front().members;
 	REQUIRE(s.Bind(pin, plane, 3));
 	s.regions.push_back(std::move(pin));
-	auto change = [&](PreviewChange event) { mode = NextPreview(mode, event, !s.regions.empty(), options.direction); };
-	change(PreviewChange::AddRegion);
+	mode = PreviewMode(ToolMode::Lattice, true);
 	REQUIRE(mode == Preview::Attached);
 	auto attached = evaluate(mode);
 	CHECK(attached[0].z == .25f);
 	CHECK(attached != lattice);
 	options.direction = Direction::Model;
-	change(PreviewChange::Projection);
+	mode = PreviewMode(ToolMode::Sections, true);
 	REQUIRE(mode == Preview::Sections);
 	CHECK(evaluate(mode)[4].z < 0);
 	mode = Preview::Cage;
 	CHECK(evaluate(mode) == lattice);
 	mode = Preview::Attached;
 	CHECK(evaluate(mode) == attached);
-	change(PreviewChange::Slice);
+	mode = PreviewMode(ToolMode::Sections, false);
 	REQUIRE(mode == Preview::Sections);
 	CHECK(evaluate(mode)[4].z < 0);
 	options.direction = Direction::None;
-	change(PreviewChange::Projection);
+	mode = PreviewMode(ToolMode::Attachments, false);
 	CHECK(mode == Preview::Attached);
 	CHECK(evaluate(mode) == attached);
 	s.regions.clear();
-	change(PreviewChange::RemoveRegion);
+	mode = PreviewMode(ToolMode::Lattice, false);
 	CHECK(mode == Preview::Cage);
 	CHECK(evaluate(mode) == lattice);
 	CHECK(s.cage.Controls() == controls);
-	CHECK(NextPreview(Preview::Sections, PreviewChange::Projection, false, Direction::None) == Preview::Cage);
-	CHECK(NextPreview(Preview::Sections, PreviewChange::AddRegion, true, Direction::Model) == Preview::Sections);
-	CHECK(NextPreview(Preview::Sections, PreviewChange::RemoveRegion, false, Direction::Model) == Preview::Sections);
+	CHECK(PreviewMode(ToolMode::Projection, true) == Preview::Cage);
+	REQUIRE(s.Evaluate(Preview::Attached, 0, ref, nullptr, {}));
+	CHECK(s.Result() == band);
 }
 
 TEST_CASE("Shrinkwrap previews isolate sections, pins and projection", "[shrinkwrap]") {
@@ -237,7 +236,7 @@ TEST_CASE("Shrinkwrap point selection and projection modes", "[shrinkwrap]") {
 	REQUIRE(selected == std::vector<size_t>{4});
 	SelectControl(selected, 7, false, true);
 	SelectControl(selected, -1, false, true);
-	REQUIRE(selected == std::vector<size_t>{4, 7});
+	REQUIRE(selected == std::vector<size_t>{4});
 	SelectControl(selected, 1, false, false);
 	REQUIRE(selected == std::vector<size_t>{1});
 	SelectControl(selected, -1, false, false);
@@ -461,6 +460,10 @@ TEST_CASE("Cage picks and through-selection handle coincident controls and rever
 	CHECK(PickControl(points, 20, 30, 9, 2) == 3);
 	CHECK(PickControl(points, 20, 30, 9, 3) == 1);
 	CHECK(PickControl(points, 20, 60, 9) == -1);
+	CHECK(PickControl(points, 20, 30, 9, 0) == 1);
+	CHECK(BoxMode(false, false) == Selection::Replace);
+	CHECK(BoxMode(true, false) == Selection::Add);
+	CHECK(BoxMode(false, true) == Selection::Subtract);
 	auto hits = BoxHits(points, 20, 30, 10, 40);
 	CHECK(hits == std::vector<size_t>{2, 1});
 	CHECK(BoxHits(points, 10, 40, 20, 30) == hits);
@@ -636,6 +639,68 @@ TEST_CASE("Preserve Shape fits a closed rectangular band without flattening the 
 	CHECK(batch.Project(body, o, 1, true).error == Error::Topology);
 	CHECK(batch.Result(0) == first);
 	CHECK(batch.Result(1) == second);
+}
+
+TEST_CASE("Surface visibility is independent of evaluation and shared attachment meshes", "[shrinkwrap]") {
+	for (bool checked : {true, false}) {
+		auto shared = VisibleSurfaces(1, 1, checked, true);
+		CHECK(shared.projection == checked);
+		CHECK_FALSE(shared.attachment);
+		auto separate = VisibleSurfaces(1, 2, checked, true);
+		CHECK(separate.projection == checked);
+		CHECK(separate.attachment);
+		CHECK_FALSE(VisibleSurfaces(1, 2, checked, false).attachment);
+	}
+	CHECK_FALSE(VisibleSurfaces(0, 0, true, true).projection);
+	CHECK_FALSE(VisibleSurfaces(0, 0, true, true).attachment);
+}
+
+TEST_CASE("The lattice compass stays in the viewport for both projections", "[shrinkwrap]") {
+	GLSurface view;
+	view.mFov = 65;
+	view.camRot = {32, 65, 0};
+	view.camOffset = {1, -9.5936f, .719f};
+	for (bool perspective : {false, true})
+		for (float depth : {.25f, 4.6f, 50.f})
+			for (float aspect : {.5f, 1.27f, 2.f}) {
+				view.perspective = perspective;
+				view.camPos = {1, 2, -depth};
+				glm::mat4 projection, model;
+				view.ComputeCameraMatrices(aspect, projection, model);
+				float length;
+				auto p = CompassOrigin(projection, model, depth, length);
+				auto clip = projection * model * glm::vec4(p.x, p.y, p.z, 1);
+				CHECK(std::abs(clip.x / clip.w + .8f) < .0002f);
+				CHECK(std::abs(clip.y / clip.w + .8f) < .0002f);
+				CHECK(std::abs(length * std::max(projection[0][0], projection[1][1]) / clip.w - .095f) < .0002f);
+			}
+}
+
+TEST_CASE("Coincident cage picks identify different layers and bind only influenced vertices", "[shrinkwrap]") {
+	Grid grid;
+	grid.count = {3, 14, 3};
+	grid.dimensions = {.0138f, 4.1729f, .5084f};
+	Lattice cage;
+	Points vertices{{-.005f, 0, 0}, {.005f, 0, 0}, {0, 0, 0}, {0, 4, 0}};
+	REQUIRE(cage.ResetGrid(grid, vertices));
+	auto a = cage.Index(0, 6, 1), b = cage.Index(1, 6, 1), c = cage.Index(2, 6, 1);
+	std::vector<ScreenControl> points{{c, 774, 678, .7f}, {b, 774, 678, .5f}, {a, 774, 678, .3f}};
+	int active = -1;
+	for (size_t u : {0, 1, 2, 0}) {
+		active = PickControl(points, 774, 678, 9, active);
+		REQUIRE(active >= 0);
+		CHECK(ControlUVW(active, grid) == std::array<size_t, 3>{u, 6, 1});
+	}
+	CHECK(cage.InfluencedVertices({a}) == std::vector<size_t>{0});
+	CHECK(cage.InfluencedVertices({b}) == std::vector<size_t>{0, 1, 2});
+	CHECK(cage.InfluencedVertices({a, b, c}) == std::vector<size_t>{0, 1, 2});
+	CHECK(cage.InfluencedVertices({}).empty());
+	REQUIRE(cage.Edit({b}, {0, 1, 0}));
+	Points result;
+	REQUIRE(cage.Evaluate(result));
+	auto affected = cage.InfluencedVertices({b});
+	for (size_t i = 0; i < result.size(); ++i)
+		CHECK((result[i] != vertices[i]) == std::binary_search(affected.begin(), affected.end(), i));
 }
 
 } // namespace

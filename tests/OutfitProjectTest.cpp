@@ -2598,6 +2598,66 @@ TEST_CASE("Gizmo transforms use individual origins and the selected mirror plane
 	}
 }
 
+TEST_CASE("Shrinkwrap attachments transfer only the active slider and leave existing edits available to undo", "[OutfitProject][shrinkwrap]") {
+	using namespace AdaptiveShrinkwrap;
+	ProjectFixture f;
+	auto& project = f.project;
+	project.AddEmptySlider("Other");
+	REQUIRE(f.ops.SetSliderDeltas(f.skirt, "Other", {{0, {1, 0, 0}}}, false).ok);
+	REQUIRE(f.ops.SetSliderDeltas(f.skirt, "Grow", {{0, {0, 0, .2f}}}, false).ok);
+	project.SliderValue("Other") = .75f;
+	project.SliderValue("Grow") = .5f;
+	f.editor.bEditSlider = true;
+	f.editor.activeSlider = "Grow";
+	UndoStateProject step;
+	REQUIRE(SliderTarget(project, f.editor, f.skirt, step));
+	auto source = f.host.GetShapeMesh("Skirt");
+	auto reference = f.host.GetShapeMesh("Body");
+	REQUIRE(source);
+	REQUIRE(reference);
+	auto refresh = [&](Mesh& mesh, NiShape* shape) {
+		Points live;
+		project.GetLiveVerts(shape, live);
+		REQUIRE(live.size() == size_t(mesh.nVerts));
+		for (size_t i = 0; i < live.size(); ++i)
+			mesh.verts[i] = Mesh::TransformPosNifToMesh(live[i]);
+	};
+	refresh(*source, f.skirt);
+	refresh(*reference, f.body);
+	auto visible = ReadMesh(*source, 1), surface = ReadReference(*reference, 2);
+	Session session;
+	REQUIRE(session.Place({}, visible.vertices));
+	auto& region = session.regions.emplace_back();
+	for (size_t i = 0; i < visible.vertices.size(); ++i)
+		region.indices.push_back(i);
+	SECTION("Follow") {}
+	SECTION("Rigid") { region.rigid = true; }
+	AttachmentPose pose;
+	REQUIRE(pose.Bind(session, region, 10, surface, project, *reference, *source, step));
+	REQUIRE(session.Evaluate(Preview::Attached, 0, surface, nullptr, {}));
+	Points before, other, bodyDiff, base;
+	REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Grow", before).ok);
+	REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Other", other).ok);
+	REQUIRE(f.ops.GetSliderDeltas(f.body, "Grow", bodyDiff).ok);
+	project.GetWorkNif()->GetVertsForShape(f.skirt, base);
+	for (size_t i = 0; i < visible.vertices.size(); ++i) {
+		auto expected = Mesh::TransformPosNifToMesh(base[i] + other[i] * .75f + bodyDiff.front() * .5f);
+		CHECK(session.Result()[i].DistanceTo(source->xformMeshToModel.ApplyTransform(expected)) < 1e-5f);
+	}
+	REQUIRE(session.Changes(*source, visible.faces, step.usss.emplace_back()));
+	for (bool undo : {false, true, false}) {
+		f.ops.ApplyShapeEdits(step, undo);
+		Points current;
+		project.GetWorkNif()->GetVertsForShape(f.skirt, current);
+		CHECK(current == base);
+		REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Other", current).ok);
+		CHECK(current == other);
+		REQUIRE(f.ops.GetSliderDeltas(f.skirt, "Grow", current).ok);
+		for (size_t i = 0; i < current.size(); ++i)
+			CHECK(current[i].DistanceTo(undo ? before[i] : bodyDiff.front()) < .0001f);
+	}
+}
+
 TEST_CASE("Shrinkwrap applies only the active slider at its displayed scale", "[OutfitProject][shrinkwrap]") {
 	using namespace AdaptiveShrinkwrap;
 	ProjectFixture f;

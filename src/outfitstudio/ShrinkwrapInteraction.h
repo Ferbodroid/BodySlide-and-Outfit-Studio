@@ -6,6 +6,7 @@ See the included LICENSE file
 
 #include "components/ShrinkwrapSession.h"
 #include "components/UndoState.h"
+#include "components/Mesh.h"
 #include "project/EditorState.h"
 #include "project/OutfitProject.h"
 #include "render/GLSurface.h"
@@ -14,24 +15,74 @@ See the included LICENSE file
 #include <tuple>
 
 namespace AdaptiveShrinkwrap {
-enum class PreviewChange { AddRegion, RemoveRegion, Slice, Projection };
+enum class ToolMode { Projection, Attachments, Lattice, Sections };
 
-// Only structural edits change the selected comparison. Moving the cage,
-// tuning parameters and refreshing the display leave it alone.
-inline Preview NextPreview(Preview current, PreviewChange change, bool attached, Direction direction) {
-	switch (change) {
-		case PreviewChange::AddRegion: return current == Preview::Cage ? Preview::Attached : current;
-		case PreviewChange::RemoveRegion: return !attached && current == Preview::Attached ? Preview::Cage : current;
-		case PreviewChange::Slice: return Preview::Sections;
-		case PreviewChange::Projection:
-			if (direction != Direction::None)
-				return Preview::Sections;
-			if (current == Preview::Sections)
-				return attached ? Preview::Attached : Preview::Cage;
-			return current;
-	}
-	return current;
+inline Preview PreviewMode(ToolMode mode, bool includeAttachments) {
+	if (mode == ToolMode::Sections)
+		return Preview::Sections;
+	if (mode == ToolMode::Attachments || (mode == ToolMode::Lattice && includeAttachments))
+		return Preview::Attached;
+	return Preview::Cage;
 }
+
+struct SurfaceVisibility {
+	bool projection, attachment;
+};
+
+inline SurfaceVisibility VisibleSurfaces(int body, int reference, bool showSurface, bool showReference) {
+	// A shared mesh has one visibility switch, even if projection is off.
+	return {body > 0 && showSurface, reference > 0 && reference != body && showReference};
+}
+
+// Share the same bind pose across regions in a single rebind operation.
+class AttachmentPose {
+	Surface rest;
+	Points original;
+
+	// Recover the pose before this slider alone, retaining other active sliders.
+	// Never modify the project or the visible snapshot while binding.
+	static bool UnapplySlider(OutfitProject& project, const Mesh& mesh, const UndoStateProject& edit, Points& points) {
+		auto shape = project.GetWorkNif()->FindBlockByName<nifly::NiShape>(mesh.shapeName);
+		if (!shape || shape->GetNumVertices() != points.size())
+			return false;
+		Points delta(points.size());
+		project.GetSliderDiff(shape, edit.sliderName, delta);
+		for (size_t i = 0; i < points.size(); ++i)
+			points[i] -= mesh.xformMeshToModel.ApplyTransformToDiff(Mesh::TransformDiffNifToMesh(delta[i] * edit.sliderscale));
+		return true;
+	}
+
+public:
+	bool Bind(Session& session,
+			  Region& region,
+			  float distance,
+			  const Surface& reference,
+			  OutfitProject& project,
+			  const Mesh& referenceMesh,
+			  const Mesh& sourceMesh,
+			  const UndoStateProject& edit) {
+		// Snap uses the current nearest point. Follow and Rigid transfer
+		// movement from the pose before the slider to the visible pose.
+		if (edit.sliderName.empty() || region.mode == Mode::Snap)
+			return bool(session.Bind(region, reference, distance));
+		if (rest.vertices.empty()) {
+			rest = reference;
+			original = session.cage.Rest();
+			if (!UnapplySlider(project, referenceMesh, edit, rest.vertices))
+				return false;
+			// A stationary reference pins the existing edit in place.
+			if (rest.vertices != reference.vertices && !UnapplySlider(project, sourceMesh, edit, original))
+				return false;
+		}
+		Points samples;
+		for (auto i : region.indices) {
+			if (i >= original.size())
+				return false;
+			samples.push_back(original[i]);
+		}
+		return bool(region.binding.BindClosest(rest, samples, distance));
+	}
+};
 
 // Capture the same nonzero scale used by the transform brush. ApplyShapeEdits
 // converts mesh-space point pairs to rest-space deltas once, on first Apply.
@@ -85,6 +136,16 @@ inline void FrameTarget(GLSurface& view, const Points& points, int width, int he
 	view.UpdateProjection();
 }
 
+// Anchor at a fixed screen position in either camera. Orthographic clip.w
+// stays at one and its projection window can be offset from the origin.
+inline Vector3 CompassOrigin(const glm::mat4& projection, const glm::mat4& model, float depth, float& length) {
+	auto clip = projection * glm::vec4(0, 0, -depth, 1);
+	length = .095f * clip.w / std::max(projection[0][0], projection[1][1]);
+	clip.x = clip.y = -.8f * clip.w;
+	auto p = glm::inverse(model) * (glm::inverse(projection) * clip);
+	return Vector3(p.x, p.y, p.z) / p.w;
+}
+
 inline void ZoomTarget(GLSurface& view, int rotation, bool fine) {
 	if (!rotation)
 		return;
@@ -113,7 +174,7 @@ inline int PickControl(const std::vector<ScreenControl>& points, int x, int y, i
 	};
 	if (after >= 0)
 		for (const auto& p : points)
-			if (int(p.index) == after)
+			if (int(p.index) == after && std::get<0>(hit(p)) <= radius * radius)
 				current = hit(p);
 	for (const auto& p : points) {
 		auto candidate = hit(p);
@@ -128,6 +189,15 @@ inline int PickControl(const std::vector<ScreenControl>& points, int x, int y, i
 }
 
 enum class Selection { Replace, Add, Subtract, Invert };
+
+inline Selection BoxMode(bool shift, bool ctrl) {
+	return ctrl ? Selection::Subtract : shift ? Selection::Add : Selection::Replace;
+}
+
+inline std::array<size_t, 3> ControlUVW(size_t i, const Grid& grid) {
+	size_t u = grid.count[0], v = grid.count[1];
+	return {i % u, i / u % v, i / (u * v)};
+}
 
 inline std::vector<size_t> SelectControls(const std::vector<size_t>& selected, const std::vector<size_t>& hits, Selection mode, size_t count) {
 	// Preserve order so the most recently added point still defines Select Layer.
@@ -187,8 +257,10 @@ inline void SelectControl(std::vector<size_t>& selected, int hit, bool shift, bo
 	if (hit < 0)
 		return;
 	auto it = std::find(selected.begin(), selected.end(), size_t(hit));
-	if (it == selected.end())
-		selected.push_back(hit);
+	if (it == selected.end()) {
+		if (!ctrl)
+			selected.push_back(hit);
+	}
 	else
 		selected.erase(it);
 }

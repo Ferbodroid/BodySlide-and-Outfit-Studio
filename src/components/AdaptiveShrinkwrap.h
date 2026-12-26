@@ -95,6 +95,7 @@ public:
 	// U varies fastest. Controls, pivot and edits use lattice-local length units.
 	// Invalid coordinates return the one-past-end sentinel rejected by Edit.
 	size_t Index(int u, int v, int w) const;
+	std::vector<size_t> InfluencedVertices(const std::vector<size_t>& selected) const;
 	Status Edit(const std::vector<size_t>& selected, const Vector3& translation, const Matrix3& linear = {}, const Vector3& pivot = {});
 	Status SetControls(const Points& positions);
 	Status Evaluate(Points& result, float strength = 1);

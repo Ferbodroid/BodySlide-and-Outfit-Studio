@@ -361,6 +361,22 @@ Status Lattice::Edit(const std::vector<size_t>& selected, const Vector3& transla
 	return {};
 }
 
+// Use the same trilinear support and exterior falloff as the deformation.
+std::vector<size_t> Lattice::InfluencedVertices(const std::vector<size_t>& selected) const {
+	std::vector<bool> active(controls.size());
+	for (auto i : selected)
+		if (i < active.size())
+			active[i] = true;
+	std::vector<size_t> vertices;
+	for (const auto& s : cache)
+		for (int k = 0; k < 8; ++k)
+			if (s.weights[k] > 0 && active[s.first + corners[k]]) {
+				vertices.push_back(s.vertex);
+				break;
+			}
+	return vertices;
+}
+
 Status Lattice::Evaluate(Points& result, float strength) {
 	if (original.empty() || !(strength >= 0 && strength <= 1))
 		return {Error::Configuration};
