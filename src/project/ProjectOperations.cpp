@@ -1098,12 +1098,16 @@ OpResult ProjectOperations::SetSlidersChecked(const std::map<std::string, bool>&
 	return result;
 }
 
+// Sink the idle patch just below the reference to avoid depth fighting.
+static constexpr float SqueezePatchInset = 0.01f;
+
 OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
                                           const std::vector<NiShape*>& followers,
                                           const MeshDeform::ContactMorphOptions& options,
                                           float radius,
                                           UndoStateProject& state,
-                                          SqueezeArea area) {
+                                          SqueezeArea area,
+                                          bool skinPatch) {
     NiShape* body = project.GetBaseShape();
     state = {};
     if (!body || covers.empty())
@@ -1238,10 +1242,32 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         return OpResult{};
     };
 
+    // A separate piece of skin can only show the bulge. Inward motion would
+    // disappear inside the unchanged reference and pull the bulge down with it.
+    std::vector<Vector3> normals;
+    if (skinPatch) {
+        normals = ClippingFixer::OutwardVertexNormals(bodyVerts, bodyTris);
+        for (size_t i = 0; i < bodyVerts.size(); i++)
+            if (sourceDeltas[i].dot(normals[i]) <= 0)
+                sourceDeltas[i] = {};
+    }
+
     auto bodyDeltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, bodyVerts, radius);
+    if (skinPatch) {
+        const auto boundary = MeshAnalysis::NearOpenEdges(bodyVerts, bodyTris, 0, options.weldDistance);
+        for (size_t i = 0; i < bodyVerts.size(); i++)
+            if (boundary[i] || bodyDeltas[i].dot(normals[i]) <= SqueezePatchInset)
+                bodyDeltas[i] = {};
+    }
     OpResult result = addShape(body, bodyVerts, bodyTris, bodyDeltas);
     if (!result.ok)
         return result;
+    if (skinPatch) {
+        if (edit.usss.empty())
+            return OpResult::Fail("No outward bulge for a skin patch. Check the mask and edge bulge.");
+        state = std::move(edit);
+        return {};
+    }
     if (edit.usss.empty())
         return OpResult::Fail("No reference vertices moved. Check the mask and depth.");
 
@@ -1280,6 +1306,121 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
 
     state = std::move(edit);
     return {};
+}
+
+OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const std::string& sliderName, const std::vector<NiShape*>& covers) {
+    NiShape* body = project.GetBaseShape();
+    if (!body || state.usss.size() != 1 || state.usss.front().shapeName != body->name.get() || covers.empty())
+        return OpResult::Fail("Prepare a skin patch on the current reference first.");
+
+    auto* nif = project.GetWorkNif();
+    const std::string name = sliderName + " Skin";
+    if (sliderName.empty() || project.ValidSlider(sliderName) || project.IsValidShape(name)
+        || project.TargetToShape(name) != name || project.ShapeToTarget(name) != name)
+        return OpResult::Fail("Choose a unique name for the slider and its skin patch.");
+
+    // Keep every triangle touching a moving vertex. The extra ring has zero
+    // displacement, so the cut edge stays stationary at every slider value.
+    const auto& movement = state.usss.front().restDiffs;
+    std::vector<Triangle> tris;
+    body->GetTriangles(tris);
+    std::vector<Vector3> verts;
+    nif->GetVertsForShape(body, verts);
+    std::vector<bool> keep(verts.size());
+    for (const auto& t : tris) {
+        if (std::max({t.p1, t.p2, t.p3}) >= verts.size())
+            return OpResult::Fail("Invalid triangle in the reference.");
+        if (movement.count(t.p1) || movement.count(t.p2) || movement.count(t.p3))
+            keep[t.p1] = keep[t.p2] = keep[t.p3] = true;
+    }
+    std::unordered_map<uint16_t, float> remove;
+    TargetDataDiffs diff;
+    for (size_t i = 0; i < verts.size(); i++) {
+        if (!keep[i])
+            remove.emplace(i, 1.0f);
+        else if (auto it = movement.find(i); it != movement.end())
+            diff.emplace(i, it->second);
+    }
+    if (diff.empty() || remove.empty())
+        return OpResult::Fail("No local patch found. Select a smaller pressure area.");
+
+    // A glove or stocking usually occupies a different slot from the body.
+    // Only adopt a slot if the pressing pieces agree on it.
+    NiVector<BSDismemberSkinInstance::PartitionInfo> slot;
+    for (auto* cover : covers) {
+        NiVector<BSDismemberSkinInstance::PartitionInfo> parts;
+        std::vector<int> assignments;
+        if (!nif->GetShapePartitions(cover, parts, assignments))
+            continue;
+        for (auto& part : parts) {
+            if (slot.empty())
+                slot.push_back(part);
+            else if (slot[0].partID != part.partID)
+                return OpResult::Fail("Select pressing shapes with a single partition for each skin patch.");
+        }
+    }
+
+    NiShape* patch = project.DuplicateShape(body, name);
+    if (!patch)
+        return OpResult::Fail("Could not duplicate the reference.");
+    UndoStateShape trim;
+    if (project.PrepareDeleteVerts(patch, remove, trim)) {
+        project.DeleteShape(patch);
+        return OpResult::Fail("The patch would contain no triangles.");
+    }
+
+    // Give both sides of a split UV seam the same inset.
+    auto normals = ClippingFixer::OutwardVertexNormals(verts, tris);
+    for (const auto& seam : MeshAnalysis::CoincidentGroups(verts, 1e-4f)) {
+        Vector3 normal;
+        for (int i : seam)
+            normal += normals[i];
+        normal.Normalize();
+        for (int i : seam)
+            normals[i] = normal;
+    }
+    for (size_t i = 0; i < verts.size(); i++)
+        verts[i] -= normals[i] * SqueezePatchInset;
+    nif->SetVertsForShape(patch, verts);
+    project.activeSet.CreateSlider(sliderName);
+    project.SetSliderFromDiff(sliderName, patch, diff);
+    project.SliderValue(sliderName) = 1.0f;
+    std::vector<float> mask;
+    project.ApplyShapeMeshUndo(patch, mask, trim, false);
+    if (!slot.empty())
+        nif->SetShapePartitions(patch, slot, std::vector<int>(patch->GetNumTriangles(), 0));
+    project.SetTextures(patch);
+
+    state.usss.clear();
+    state.sliderName = sliderName;
+    state.undoType = UndoType::SqueezePatch;
+    project.CaptureShapeDeleteState(patch, state.deletedShapes.emplace_back());
+    return {};
+}
+
+void ProjectOperations::ApplySqueezePatch(UndoStateProject& state, bool undo) {
+    if (state.undoType != UndoType::SqueezePatch || state.deletedShapes.size() != 1)
+        return;
+    auto& backup = state.deletedShapes.front();
+    if (undo) {
+        auto* patch = project.GetWorkNif()->FindBlockByName<NiShape>(backup.shapeName);
+        if (!patch || project.IsBaseShape(patch) || !project.ValidSlider(state.sliderName))
+            return;
+        // DeleteShape keeps morph data for undo. We have our own backup and
+        // may create a different patch with the same name after undo.
+        for (size_t i = 0; i < project.SliderCount(); i++)
+            if (auto* diff = project.GetDiffSet(project.activeSet[i], patch))
+                diff->clear();
+        project.DeleteSlider(state.sliderName);
+        project.DeleteShape(patch);
+    }
+    else if (!project.ValidSlider(state.sliderName) && !project.IsValidShape(backup.shapeName)) {
+        if (auto* patch = project.RestoreDeletedShape(backup)) {
+            project.activeSet.CreateSlider(state.sliderName);
+            project.EnsureSliderDataLocal(state.sliderName, patch);
+            project.SliderValue(state.sliderName) = 1.0f;
+        }
+    }
 }
 
 OpResult ProjectOperations::ConformSliders(const std::vector<NiShape*>& shapes, const ConformOptions& options) {

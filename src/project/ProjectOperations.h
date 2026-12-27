@@ -385,7 +385,12 @@ public:
                             const MeshDeform::ContactMorphOptions& options,
                             float radius,
                             UndoStateProject& state,
-                            SqueezeArea area = SqueezeArea::Surface);
+                            SqueezeArea area = SqueezeArea::Surface,
+                            bool skinPatch = false);
+
+    // Turn the outward preview into a separate outfit shape and a slider on that shape only.
+    OpResult CreateSqueezePatch(UndoStateProject& state, const std::string& sliderName, const std::vector<nifly::NiShape*>& covers);
+    void ApplySqueezePatch(UndoStateProject& state, bool undo);
 
 	// Conforms the sliders of the shapes to the reference shape. Without slider names in the
 	// options, all sliders that aren't zaps or UV sliders are conformed.

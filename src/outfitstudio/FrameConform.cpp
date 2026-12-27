@@ -7,6 +7,7 @@ See the included LICENSE file
 
 #include "OutfitStudioFrame.h"
 #include "ShapeTreeItems.h"
+#include "FrameHelpers.h"
 #include "GLPanel.h"
 #include "components/UndoHistory.h"
 #include "components/MaskOps.h"
@@ -18,6 +19,7 @@ See the included LICENSE file
 #include <iterator>
 #include <sstream>
 #include <wx/choice.h>
+#include <wx/checkbox.h>
 #include <wx/checklst.h>
 #include <wx/spinctrl.h>
 #include <wx/textctrl.h>
@@ -160,7 +162,11 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto* tent = field(_("Gap under fabric"), options.tentDistance, 0.0);
     auto* radius = field(_("Smoothing radius"), 2.5, 0.05);
     layout->Add(fields, 0, wxALL | wxEXPAND, 10);
-    layout->Add(new wxStaticText(&dlg, wxID_ANY, _("Uses the current slider values and masks.\nSave the reference with the outfit to include the effect.")), 0, wxLEFT | wxRIGHT, 10);
+    auto* patch = new wxCheckBox(&dlg, wxID_ANY, _("Generate skin patch"));
+    patch->SetToolTip(_("Create a separate copy of the skin around the bulge. Only the copy moves. Use a full body reference to locate cuffs."));
+    layout->Add(patch, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    auto* note = new wxStaticText(&dlg, wxID_ANY, _("Uses the current slider values and masks.\nSave the reference with the outfit to include the effect."));
+    layout->Add(note, 0, wxLEFT | wxRIGHT, 10);
 
     auto* buttons = new wxBoxSizer(wxHORIZONTAL);
     auto* preview = new wxButton(&dlg, wxID_ANY, _("Preview"));
@@ -186,10 +192,19 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             reset->Disable();
         }
     };
+    const wxString originalNote = note->GetLabel();
+    patch->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
+        restore();
+        follow->Enable(!patch->IsChecked());
+        note->SetLabel(patch->IsChecked() ? _("Only the new skin patch will move.\nSave the accessory without the full reference.") : originalNote);
+        dlg.GetSizer()->Fit(&dlg);
+    });
     auto state = std::make_unique<UndoStateProject>();
+    std::vector<NiShape*> covers;
     auto prepare = [&]() {
         restore();
-        std::vector<NiShape*> covers, followers;
+        covers.clear();
+        std::vector<NiShape*> followers;
         for (unsigned i = 0; i < shapes.size(); i++) {
             if (press->IsChecked(i))
                 covers.push_back(shapes[i]);
@@ -203,7 +218,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         options.contactDistance = static_cast<float>(contact->GetValue());
         options.tentDistance = static_cast<float>(tent->GetValue());
         ProjectOperations ops(*project, editor);
-        OpResult result = ops.PrepareSqueeze(covers, followers, options, static_cast<float>(radius->GetValue()), *state, static_cast<SqueezeArea>(area->GetSelection()));
+        OpResult result = ops.PrepareSqueeze(covers, followers, options, static_cast<float>(radius->GetValue()), *state, static_cast<SqueezeArea>(area->GetSelection()), patch->IsChecked());
         if (!result.ok)
             wxMessageBox(wxString::FromUTF8(result.error), _("Squeeze"), wxOK | wxICON_WARNING, &dlg);
         return result.ok;
@@ -225,18 +240,38 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     });
     reset->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { restore(); });
     create->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
-        if (prepare())
-            dlg.EndModal(wxID_OK);
+        if (!prepare())
+            return;
+        if (patch->IsChecked()) {
+            std::string suggested = "Squeeze";
+            for (int n = 2; project->ValidSlider(suggested) || project->IsValidShape(suggested + " Skin"); n++)
+                suggested = "Squeeze " + std::to_string(n);
+            const auto prompt = _("Name the new slider. The patch name will end in ' Skin'.");
+            const std::string name{GetTextFromUser(prompt, _("Generate Skin Patch"), wxString::FromUTF8(suggested), &dlg).ToUTF8()};
+            if (name.empty())
+                return;
+            auto result = ProjectOperations(*project, editor).CreateSqueezePatch(*state, name, covers);
+            if (!result.ok) {
+                wxMessageBox(wxString::FromUTF8(result.error), _("Squeeze"), wxOK | wxICON_WARNING, &dlg);
+                return;
+            }
+        }
+        dlg.EndModal(wxID_OK);
     });
     {
         wxEventBlocker blockCommands(this, wxEVT_MENU);
         wxEventBlocker blockKeys(glView, wxEVT_CHAR_HOOK);
-        if (dlg.ShowModal() != wxID_OK || state->usss.empty()) {
+        if (dlg.ShowModal() != wxID_OK || (state->usss.empty() && state->deletedShapes.empty())) {
             restore();
             return;
         }
     }
 
+    if (state->undoType == UndoType::SqueezePatch) {
+        editor.undoHistory.PushState(std::move(state));
+        ApplyRefresh(RefreshFlags::ShapeList | RefreshFlags::SliderSet | RefreshFlags::Meshes | RefreshFlags::PendingChanges);
+        return;
+    }
     state->sliderName = NewSlider("Squeeze");
     if (state->sliderName.empty())
         return;

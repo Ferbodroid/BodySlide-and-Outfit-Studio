@@ -918,6 +918,104 @@ TEST_CASE("Squeeze respects shape transforms, masks and missing contact", "[Outf
     CHECK_FALSE(f.ops.PrepareSqueeze({f.body}, {}, options, 2.5f, state).ok);
 }
 
+TEST_CASE("A squeeze skin patch retains the reference data and saves without the body", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(0.1f);
+    TempFolder folder;
+    ProjectPathScope paths(folder.path);
+    auto* nif = f.project.GetWorkNif();
+    std::vector<Vector3> garment, body;
+    nif->GetVertsForShape(f.skirt, garment);
+    nif->GetVertsForShape(f.body, body);
+    const auto bodyUVs = *nif->GetUvsForShape(f.body);
+    for (auto& p : garment)
+        p.x = 4.0f + 0.2f * p.x;
+    nif->SetVertsForShape(f.skirt, garment);
+    nifly::NiVector<nifly::BSDismemberSkinInstance::PartitionInfo> slot(1);
+    slot[0].partID = 34;
+    nif->SetShapePartitions(f.skirt, slot, std::vector<int>(f.skirt->GetNumTriangles(), 0));
+    f.host.BuildMeshes();
+
+    UndoStateProject state;
+    MeshDeform::ContactMorphOptions options;
+    options.bulgeWidth = 0.7f;
+    auto prepare = [&]() {
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 1.0f, state, SqueezeArea::Surface, true);
+    };
+    REQUIRE(prepare().ok);
+    REQUIRE(state.usss.size() == 1);
+    REQUIRE(nif->GetShapes().size() == 2);
+    CHECK_FALSE(f.ops.CreateSqueezePatch(state, "Grow", {f.skirt}).ok);
+    REQUIRE(f.ops.CreateSqueezePatch(state, "Press", {f.skirt}).ok);
+    auto check = [&]() {
+        CHECK(f.project.GetBaseShape() == f.body);
+        CHECK(*nif->GetVertsForShape(f.body) == body);
+        CHECK(*nif->GetVertsForShape(f.skirt) == garment);
+        CHECK_FALSE(f.project.GetDiffSet(f.project.activeSet["Press"], f.body));
+        CHECK_FALSE(f.project.GetDiffSet(f.project.activeSet["Press"], f.skirt));
+        auto patch = nif->FindBlockByName<NiShape>("Press Skin");
+        REQUIRE(patch);
+        REQUIRE(patch->GetNumVertices() < body.size());
+        auto* press = f.project.GetDiffSet(f.project.activeSet["Press"], patch);
+        auto* grow = f.project.GetDiffSet(f.project.activeSet["Grow"], patch);
+        REQUIRE(press);
+        REQUIRE_FALSE(press->empty());
+        REQUIRE(grow);
+        REQUIRE(grow->size() == patch->GetNumVertices());
+        std::vector<Vector3> verts;
+        std::vector<Triangle> tris;
+        nif->GetVertsForShape(patch, verts);
+        patch->GetTriangles(tris);
+        auto border = MeshAnalysis::NearOpenEdges(verts, tris, 0, 1e-4f);
+        auto uvs = nif->GetUvsForShape(patch);
+        REQUIRE(uvs);
+        REQUIRE(uvs->size() == verts.size());
+        for (uint16_t i = 0; i < verts.size(); ++i) {
+            const auto original = static_cast<size_t>(verts[i].y * 11 + verts[i].x);
+            REQUIRE(original < bodyUVs.size());
+            CHECK((*uvs)[i].u == bodyUVs[original].u);
+            CHECK((*uvs)[i].v == bodyUVs[original].v);
+            CHECK(f.Weight(patch, "BoneRight", i) == Catch::Approx(verts[i].x / 10));
+            CHECK(grow->at(i).z == 1.0f);
+            if (border[i])
+                CHECK_FALSE(press->count(i));
+        }
+    };
+    check();
+    f.ops.ApplySqueezePatch(state, true);
+    CHECK_FALSE(f.project.ValidSlider("Press"));
+    CHECK_FALSE(f.project.IsValidShape("Press Skin"));
+    f.ops.ApplySqueezePatch(state, false);
+    check();
+
+    auto file = folder.path / "SliderSets" / "Gloves.osp";
+    REQUIRE(f.project.Save(wxFileName(wxString::FromUTF8(file.u8string())), "Gloves", "Gloves", "Gloves.nif", "meshes", "Gloves", false, false, false, false).empty());
+    AnimSkeleton skeleton;
+    MeshHost host;
+    OutfitProject loaded(skeleton, &host, false);
+    host.project = &loaded;
+    REQUIRE(loaded.LoadFromSliderSet(file.u8string(), "Gloves") == 0);
+    REQUIRE(loaded.ReloadReferenceShape() == 0);
+    auto* patch = loaded.GetWorkNif()->FindBlockByName<NiShape>("Press Skin");
+    REQUIRE(patch);
+    CHECK_FALSE(loaded.IsValidShape("Body"));
+    std::vector<int> parts;
+    REQUIRE(loaded.GetWorkNif()->GetShapePartitions(patch, slot, parts));
+    REQUIRE(slot.size() == 1);
+    CHECK(slot[0].partID == 34);
+    CHECK(loaded.GetWorkAnim()->HasWeights("Press Skin", "BoneRight"));
+    for (const auto& name : {"Grow", "Press"}) {
+        auto* saved = loaded.GetDiffSet(loaded.activeSet[name], patch);
+        REQUIRE(saved);
+        auto* source = f.project.GetDiffSet(f.project.activeSet[name], nif->FindBlockByName<NiShape>("Press Skin"));
+        REQUIRE(source);
+        CHECK(*saved == *source);
+    }
+
+    options.bulge = 0;
+    CHECK_FALSE(prepare().ok);
+    CHECK(state.usss.empty());
+}
+
 TEST_CASE("Breast squeeze requires reference weights and respects the edit mask", "[OutfitProject][Squeeze]") {
     ProjectFixture f(0.2f);
     UndoStateProject state;

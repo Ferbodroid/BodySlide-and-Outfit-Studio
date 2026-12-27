@@ -52,6 +52,10 @@ void wxGLPanel::ApplyUndoState(UndoStateProject* usp, bool bUndo, bool bRender) 
 		case UndoType::VertexPosition: ApplyUndoVertexPositions(usp, bUndo); break;
 		case UndoType::Mesh: ApplyUndoMesh(usp, bUndo); break;
 		case UndoType::ShapeDelete: ApplyUndoShapeDelete(usp, bUndo); break;
+		case UndoType::SqueezePatch:
+			ProjectOperations(*os->project, os->editor).ApplySqueezePatch(*usp, bUndo);
+			os->ApplyRefresh(RefreshFlags::ShapeList | RefreshFlags::SliderSet | RefreshFlags::Meshes | RefreshFlags::PendingChanges);
+			break;
 		case UndoType::Mirror: ApplyUndoMirror(usp); break;
 		case UndoType::NodeTransform: ApplyUndoNodeTransform(usp, bUndo); break;
 		case UndoType::BoneEdit: ApplyUndoBoneEdit(usp, bUndo); break;

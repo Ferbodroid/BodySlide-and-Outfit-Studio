@@ -19,7 +19,7 @@ See the included LICENSE file
 #include <unordered_set>
 #include <vector>
 
-enum class UndoType { VertexPosition, Mask, Weight, Color, Alpha, Mesh, Mirror, ShapeDelete, NodeTransform, BoneEdit };
+enum class UndoType { VertexPosition, Mask, Weight, Color, Alpha, Mesh, Mirror, ShapeDelete, NodeTransform, BoneEdit, SqueezePatch };
 
 // A custom bone's transform to its parent before and after an edit
 struct UndoStateBoneXform {
@@ -147,7 +147,7 @@ struct UndoStateProject {
 	std::vector<UndoStateShape> usss;
 
 	// Shapes that were fully deleted. Used by UndoType::ShapeDelete and
-	// UndoType::Mesh (when vertex deletion removes an entire shape).
+	// UndoType::Mesh. SqueezePatch uses the same backup in reverse for a new shape.
 	std::vector<UndoStateShapeDelete> deletedShapes;
 
 	// if undoType is UndoType::VertexPosition and sliderName is not empty,
