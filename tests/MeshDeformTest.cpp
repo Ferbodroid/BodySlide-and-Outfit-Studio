@@ -112,10 +112,10 @@ TEST_CASE("Automatic breast squeeze separates contact, bone influence and outwar
     CHECK(scaled[center - 3].z == Catch::Approx(compression[center - 3].z).margin(1e-5f));
 
     // Moving the reference away in the current preset must disable contact.
-    auto far = rest;
-    for (auto& p : far)
+    auto distantBody = rest;
+    for (auto& p : distantBody)
         p.z -= 5.0f;
-    CHECK(solve(far).empty());
+    CHECK(solve(distantBody).empty());
     bones = {{"NPC R Breast [RBrst]", &right}};
     CHECK(solve(rest).empty());
     bones = {{"NPC Spine2", &left}};
