@@ -59,6 +59,82 @@ void MakeSphere(float radius, int rings, int segments, std::vector<Vector3>& ver
 }
 } // namespace
 
+TEST_CASE("Automatic breast squeeze separates contact, bone influence and outward swell", "[MeshDeform][Squeeze]") {
+    std::vector<Vector3> rest, cover;
+    std::vector<Triangle> tris, cloth;
+    MakeGrid(24, 0.5f, rest, tris);
+    MakeGrid(8, 0.5f, cover, cloth);
+    for (auto& p : cover)
+        p += Vector3(1.0f, 4.0f, 0.1f);
+
+    std::unordered_map<uint16_t, float> left, right;
+    for (uint16_t i = 0; i < rest.size(); i++) {
+        if (rest[i].x < 6.0f)
+            left[i] = 0.4f;
+        if (rest[i].x > 6.0f)
+            right[i] = 0.8f;
+    }
+    MeshAnalysis::BoneWeightMap bones{{"L Breast01", &left}, {"L Breast02", &left}, {"NPC R Breast [RBrst]", &right}};
+    MeshDeform::ContactMorphOptions options;
+    options.tentDistance = 0;
+    auto solve = [&](const std::vector<Vector3>& active) {
+        return MeshDeform::BreastDeltas(rest, active, tris, bones, cover, cloth, options);
+    };
+    const auto d = solve(rest);
+    REQUIRE(d.size() == rest.size());
+    const int center = 12 * 25 + 6;
+    REQUIRE(std::abs(d[center].z) > 0.1f);
+    bool bulge = false, movedOtherSide = false;
+    for (size_t i = 0; i < d.size(); i++) {
+        if (rest[i].x >= 6.0f)
+            movedOtherSide |= !d[i].IsZero(true);
+        if (d[i].z * d[center].z < 0.0f)
+            bulge = true;
+    }
+    CHECK(bulge);
+    CHECK_FALSE(movedOtherSide);
+
+    options.bulge = 0;
+    const auto compression = solve(rest);
+    REQUIRE(compression.size() == rest.size());
+    CHECK(compression[center].z == Catch::Approx(d[center].z));
+    CHECK(std::none_of(compression.begin(), compression.end(), [&](const Vector3& p) { return p.z * d[center].z < 0.0f; }));
+
+    // A uniformly larger preset should keep the same pressure profile across the cup.
+    auto larger = rest;
+    auto largerCover = cover;
+    for (auto& p : larger)
+        p *= 1.5f;
+    for (auto& p : largerCover)
+        p *= 1.5f;
+    const auto scaled = MeshDeform::BreastDeltas(rest, larger, tris, bones, largerCover, cloth, options);
+    REQUIRE(scaled.size() == rest.size());
+    CHECK(scaled[center - 3].z == Catch::Approx(compression[center - 3].z).margin(1e-5f));
+
+    // Moving the reference away in the current preset must disable contact.
+    auto far = rest;
+    for (auto& p : far)
+        p.z -= 5.0f;
+    CHECK(solve(far).empty());
+    bones = {{"NPC R Breast [RBrst]", &right}};
+    CHECK(solve(rest).empty());
+    bones = {{"NPC Spine2", &left}};
+    CHECK(solve(rest).empty());
+}
+
+TEST_CASE("Breast followers correct crossings without restoring every positive gap", "[MeshDeform][Squeeze]") {
+    std::vector<Vector3> body;
+    std::vector<Triangle> tris;
+    MakeSphere(10.0f, 20, 32, body, tris);
+    std::vector<Vector3> lift(body.size(), Vector3(0, 0, 0.5f));
+    std::vector<Vector3> points{{0, 0, 10.2f}, {0, 0, 11.0f}, {0, 0, 9.9f}};
+    std::vector<Vector3> deltas(points.size(), Vector3(0, 0, 0.1f));
+    MeshDeform::RestoreClearance(body, tris, lift, points, deltas, 2.5f, true);
+    CHECK(points[0].z + deltas[0].z >= 10.5f);
+    CHECK(deltas[1].z == Catch::Approx(0.1f));
+    CHECK(deltas[2].z == Catch::Approx(0.5f).margin(0.002f));
+}
+
 TEST_CASE("Automatic cuffs use the weighted limb axis and the active surface", "[MeshDeform][Squeeze]") {
     // A limb along X, with its lower end toward negative X. The names describe
     // the rig only. The detector gets no garment name or reference vertex IDs.

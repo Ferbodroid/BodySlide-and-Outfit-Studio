@@ -1125,14 +1125,15 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     body->GetTriangles(bodyTris);
     std::vector<Vector3> restBody, sourceDeltas;
     MeshAnalysis::BoneWeightMap bones;
-    if (area == SqueezeArea::Cuffs) {
+    if (area == SqueezeArea::Cuffs || area == SqueezeArea::Breasts) {
         project.GetWorkNif()->GetVertsForShape(body, restBody);
         auto* anim = project.GetWorkAnim();
         const auto it = anim->shapeBones.find(body->name.get());
         if (it != anim->shapeBones.end())
             for (const auto& name : it->second)
                 bones[name] = anim->GetWeightsPtr(body->name.get(), name);
-        sourceDeltas.resize(bodyVerts.size());
+        if (area == SqueezeArea::Cuffs)
+            sourceDeltas.resize(bodyVerts.size());
     }
     for (NiShape* shape : covers) {
         if (!shape || shape == body)
@@ -1175,7 +1176,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         }
 
         // Restrict the pressure source only. The entire garment can still follow the result.
-        if (area != SqueezeArea::Surface) {
+        if (area == SqueezeArea::OpenEdges || area == SqueezeArea::Unmasked) {
             std::vector<bool> selected;
             if (area == SqueezeArea::OpenEdges) {
                 // A band needs room to reach full depth between its two falloffs.
@@ -1200,7 +1201,12 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             return OpResult::Fail("Invalid triangles or more than 65535 vertices in the pressing shapes.");
     }
 
-    if (area != SqueezeArea::Cuffs) {
+    if (area == SqueezeArea::Breasts) {
+        sourceDeltas = MeshDeform::BreastDeltas(restBody, bodyVerts, bodyTris, bones, coverVerts, coverTris, options);
+        if (sourceDeltas.empty())
+            return OpResult::Fail("No contact with a breast region. Check the reference breast weights and the selected shapes.");
+    }
+    else if (area != SqueezeArea::Cuffs) {
         auto morph = MeshDeform::MakeContactMorph(bodyVerts, bodyTris, coverVerts, coverTris, nullptr, options);
         if (!morph.covered)
             return OpResult::Fail("No contact found. Check the pressing shapes or increase the contact distance.");
@@ -1263,6 +1269,8 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         for (const Vector3& v : verts)
             points.push_back(transform.ApplyTransform(v));
         auto deltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, points, radius);
+        if (area == SqueezeArea::Breasts)
+            MeshDeform::RestoreClearance(bodyVerts, bodyTris, bodyDeltas, points, deltas, radius, true);
         for (Vector3& delta : deltas)
             delta = inverse.ApplyTransformToDiff(delta);
         result = addShape(shape, verts, tris, deltas);

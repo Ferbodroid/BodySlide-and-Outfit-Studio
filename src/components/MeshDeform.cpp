@@ -441,6 +441,179 @@ ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
 }
 
 namespace {
+// Six times the barycentric area per vertex. The common scale cancels
+// in weighted averages and preserves the sampling kernel's existing weights.
+std::vector<float> AreaWeights(const std::vector<Vector3>& verts, const std::vector<Triangle>& triangles) {
+    std::vector<float> area(verts.size());
+    for (const auto& t : triangles) {
+        if (!ValidTriangle(t, verts.size()))
+            continue;
+        const float share = (verts[t.p2] - verts[t.p1]).cross(verts[t.p3] - verts[t.p1]).length();
+        for (uint16_t i : {t.p1, t.p2, t.p3})
+            area[i] += share;
+    }
+    return area;
+}
+
+float SmoothStep(float value) {
+    const float t = std::clamp(value, 0.0f, 1.0f);
+    return t * t * (3 - 2 * t);
+}
+
+std::string SegmentName(std::string bone) {
+    std::transform(bone.begin(), bone.end(), bone.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (bone.compare(0, 4, "npc ") == 0)
+        bone.erase(0, 4);
+    return bone;
+}
+
+struct BreastRegion {
+    std::vector<float> weights;
+    size_t tip = 0;
+    float radius = 0.0f;
+
+    // Use the dense patch to locate the neighborhood, then find its outermost
+    // point along the average surface normal. Do this only on the rest mesh.
+    bool Locate(const std::vector<Vector3>& rest, const std::vector<float>& area, const std::vector<Vector3>& normals) {
+        Vector3 center;
+        float total = 0.0f, surface = 0.0f;
+        for (size_t i = 0; i < weights.size(); i++) {
+            if (weights[i] <= 0.1f || area[i] <= 1e-8f)
+                continue;
+            surface += area[i];
+            center += rest[i] / area[i];
+            total += 1.0f / area[i];
+        }
+        if (total <= 0.0f)
+            return false;
+        center /= total;
+        radius = std::sqrt(surface / (6.0f * 6.28318530718f)); // Equivalent hemisphere
+        Vector3 axis;
+        for (size_t i = 0; i < weights.size(); i++)
+            if (weights[i] > 0.1f && rest[i].DistanceTo(center) < 0.2f * radius)
+                axis += normals[i] * area[i];
+
+        // On a coarse or uniformly spaced mesh use the nearest weighted vertex.
+        axis.Normalize();
+        float best = -FLT_MAX;
+        for (size_t i = 0; i < weights.size(); i++) {
+            if (weights[i] <= 0.1f || area[i] <= 0.0f)
+                continue;
+            const Vector3 p = rest[i] - center;
+            const float distance = p.length();
+            const float score = distance < 0.1f * radius && !axis.IsZero(true) ? p.dot(axis) : -distance;
+            if (score > best) {
+                best = score;
+                tip = i;
+            }
+        }
+        // Taper into the chest wall, retaining a soft boundary at blended bones.
+        for (size_t i = 0; i < weights.size(); i++) {
+            const float distance = rest[i].DistanceTo(rest[tip]) / radius;
+            weights[i] = SmoothStep(weights[i] * 2) * SmoothStep((1.35f - distance) / 0.75f);
+        }
+        return true;
+    }
+};
+} // namespace
+
+std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
+                                  const std::vector<Vector3>& body,
+                                  const std::vector<Triangle>& triangles,
+                                  const MeshAnalysis::BoneWeightMap& weights,
+                                  const std::vector<Vector3>& cover,
+                                  const std::vector<Triangle>& coverTris,
+                                  const ContactMorphOptions& options) {
+    if (restBody.size() != body.size() || body.empty() || triangles.empty() || weights.empty())
+        return {};
+    for (const auto* points : {&restBody, &body, &cover})
+        for (const auto& point : *points)
+            if (!std::isfinite(point.length2()))
+                return {};
+    for (const auto& t : triangles)
+        if (!ValidTriangle(t, body.size()))
+            return {};
+    std::array<BreastRegion, 2> sides;
+    for (const auto& [name, values] : weights) {
+        if (!values)
+            continue;
+        const std::string bone = SegmentName(name);
+        if (bone.compare(0, 8, "l breast") != 0 && bone.compare(0, 8, "r breast") != 0)
+            continue;
+        auto& sums = sides[bone[0] == 'r'].weights;
+        sums.resize(body.size());
+        for (const auto& [id, value] : *values)
+            if (id < body.size() && std::isfinite(value) && value > 0.0f)
+                sums[id] += value;
+    }
+    if (sides[0].weights.empty() && sides[1].weights.empty())
+        return {};
+
+    const auto restArea = AreaWeights(restBody, triangles);
+    const auto area = AreaWeights(body, triangles);
+    // Keep falloff widths proportional to the breast size in the active preset.
+    // Surface area changes with the square of the linear scale.
+    float original = 0, current = 0;
+    for (const auto& side : sides)
+        for (size_t i = 0; i < side.weights.size(); i++) {
+            original += restArea[i] * side.weights[i];
+            current += area[i] * side.weights[i];
+        }
+    if (original <= 0 || current <= 0)
+        return {};
+    const float scale = std::clamp(std::sqrt(current / original), 0.5f, 2.0f);
+
+    // Resolve narrow cup edges before the common body/follower smoothing pass.
+    auto contact = options;
+    contact.depthWidth *= 0.5f * scale;
+    contact.bulgeWidth *= scale;
+    contact.smoothing = 0;
+    const auto morph = MakeContactMorph(body, triangles, cover, coverTris, nullptr, contact);
+    if (!morph.covered)
+        return {};
+
+    const auto restNormals = ClippingFixer::OutwardVertexNormals(restBody, triangles);
+    const auto normals = ClippingFixer::OutwardVertexNormals(body, triangles);
+    std::vector<Vector3> result;
+    for (auto& side : sides) {
+        if (!side.Locate(restBody, restArea, restNormals))
+            continue;
+
+        float surface = 0, covered = 0, loss = 0, gain = 0;
+        Vector3 direction;
+        for (size_t i = 0; i < body.size(); i++) {
+            const float a = area[i] * side.weights[i];
+            surface += a;
+            if (morph.edgeDistance[i] > 0)
+                covered += a;
+            loss += a * std::max(0.0f, -morph.offsets[i]);
+            gain += a * std::max(0.0f, morph.offsets[i]);
+            if (restBody[i].DistanceTo(restBody[side.tip]) < 0.18f * side.radius)
+                direction += normals[i] * a;
+        }
+        if (loss <= 0 || covered <= 0)
+            continue;
+        direction.Normalize();
+        // Concentrate pressure on narrower cups. Limit outward displacement by
+        // both the available clearance and the estimated volume lost on this side.
+        const float press = std::clamp(surface / (3 * covered), 0.4f, 1.35f);
+        const float budget = loss * press * 0.75f * options.bulge / ContactMorphOptions().bulge;
+        const float swell = gain > 0 ? std::min(1.0f, budget / gain) : 0.0f;
+        // Keep fine detail moving along one direction near the tip.
+        result.resize(body.size());
+        for (size_t i = 0; i < body.size(); i++) {
+            if (side.weights[i] == 0.0f)
+                continue;
+            const float distance = restBody[i].DistanceTo(restBody[side.tip]) / side.radius;
+            const float blend = direction.IsZero(true) ? 0.0f : SmoothStep((0.25f - distance) / 0.12f);
+            const Vector3 delta = morph.deltas[i] * (1 - blend) + direction * (morph.offsets[i] * blend);
+            result[i] += delta * (side.weights[i] * (morph.offsets[i] < 0 ? press : swell));
+        }
+    }
+    return result;
+}
+
+namespace {
 struct LimbWeights {
     std::vector<float> upper, lower;
 };
@@ -451,10 +624,7 @@ std::array<LimbWeights, 4> LimbGroups(const MeshAnalysis::BoneWeightMap& weights
     for (const auto& [name, values] : weights) {
         if (!values)
             continue;
-        std::string bone = name;
-        std::transform(bone.begin(), bone.end(), bone.begin(), [](unsigned char c) { return std::tolower(c); });
-        if (bone.compare(0, 4, "npc ") == 0)
-            bone.erase(0, 4);
+        const std::string bone = SegmentName(name);
         if (bone.size() < 3 || (bone[0] != 'l' && bone[0] != 'r') || bone[1] != ' ')
             continue;
         const size_t side = bone[0] == 'l' ? 0 : 1;
@@ -636,14 +806,7 @@ std::vector<Vector3> SampleContactDeltas(const std::vector<Vector3>& bodyVerts,
         return result;
 
     // Weight by surface area so a dense patch doesn't pull the whole neighborhood along.
-    std::vector<float> area(bodyVerts.size());
-    for (const Triangle& t : bodyTris) {
-        if (!ValidTriangle(t, bodyVerts.size()))
-            continue;
-        const float a = (bodyVerts[t.p2] - bodyVerts[t.p1]).cross(bodyVerts[t.p3] - bodyVerts[t.p1]).length();
-        for (uint16_t v : {t.p1, t.p2, t.p3})
-            area[v] += a;
-    }
+    const auto area = AreaWeights(bodyVerts, bodyTris);
 
     PointGrid grid(bodyVerts, radius);
     for (size_t i = 0; i < points.size(); i++) {
@@ -718,6 +881,21 @@ std::vector<Vector3> FollowDeltas(const std::vector<Vector3>& bodyVerts,
 		}
 	}
 
+	RestoreClearance(bodyVerts, bodyTris, bodyDeltas, points, deltas, radius, false);
+	return deltas;
+}
+
+void RestoreClearance(const std::vector<Vector3>& bodyVerts,
+                      const std::vector<Triangle>& bodyTris,
+                      const std::vector<Vector3>& bodyDeltas,
+                      const std::vector<Vector3>& points,
+                      std::vector<Vector3>& deltas,
+                      float radius,
+                      bool penetrationOnly) {
+    if (bodyVerts.empty() || bodyDeltas.size() != bodyVerts.size() || points.size() != deltas.size() || radius <= 0.0f) {
+        return;
+    }
+
 	// Where the body swells next to a point that moved with a part that sank, the point would end up closer to the body
 	// than it was, or inside it: it goes back out to its old gap, along the morphed body's normal there
 	std::vector<Vector3> morphed = bodyVerts;
@@ -736,7 +914,11 @@ std::vector<Vector3> FollowDeltas(const std::vector<Vector3>& bodyVerts,
 		for (size_t p = 0; p < points.size(); p++) {
 			if (gapBefore[p] == FLT_MAX || gapAfter[p] == FLT_MAX || deltas[p].IsZero(true))
 				continue;
-			const float lost = gapBefore[p] - gapAfter[p];
+			// Leave a small tolerance on the outside when correcting a crossing.
+			if (penetrationOnly && gapAfter[p] >= 0.0f)
+				continue;
+			const float goal = penetrationOnly && gapBefore[p] >= 0.0f ? 1e-3f : gapBefore[p];
+			const float lost = goal - gapAfter[p];
 			const MeshAnalysis::SurfacePoint& hit = closestAfter[p];
 			if (lost <= 1e-3f || hit.triangle < 0)
 				continue;
@@ -749,7 +931,6 @@ std::vector<Vector3> FollowDeltas(const std::vector<Vector3>& bodyVerts,
 		if (!pushed)
 			break;
 	}
-	return deltas;
 }
 
 } // namespace MeshDeform

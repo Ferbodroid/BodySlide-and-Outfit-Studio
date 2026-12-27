@@ -139,8 +139,10 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     area->Append(_("Open edges"));
     area->Append(_("Unmasked area"));
     area->Append(_("Automatic cuffs"));
+    area->Append(_("Automatic breasts"));
     area->SetSelection(0);
-    area->SetToolTip(_("Automatic cuffs finds the top of sleeves and stockings using upper arm or thigh weights. "
+    area->SetToolTip(_("Automatic breasts uses breast bone weights to limit compression to the cups. "
+                       "Automatic cuffs finds the top of sleeves and stockings using upper arm or thigh weights. "
                        "Open edges uses twice the depth falloff width. For manual control, mask everything except the pressing area."));
     fields->Add(area, 0, wxEXPAND);
     auto field = [&](const wxString& label, double value, double minimum) {

@@ -918,6 +918,34 @@ TEST_CASE("Squeeze respects shape transforms, masks and missing contact", "[Outf
     CHECK_FALSE(f.ops.PrepareSqueeze({f.body}, {}, options, 2.5f, state).ok);
 }
 
+TEST_CASE("Breast squeeze requires reference weights and respects the edit mask", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(0.2f);
+    UndoStateProject state;
+    auto prepare = [&]() {
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, {}, 2.5f, state, SqueezeArea::Breasts).ok;
+    };
+    CHECK_FALSE(prepare());
+    CHECK(state.usss.empty());
+
+    f.project.AddCustomBoneRef("L Breast01", "", nifly::MatTransform());
+    std::unordered_map<uint16_t, float> weights;
+    for (uint16_t i = 0; i < f.body->GetNumVertices(); i++)
+        weights[i] = 1.0f;
+    f.project.GetWorkAnim()->SetWeights("Body", "L Breast01", weights);
+    Mesh* mesh = f.host.GetShapeMesh("Body");
+    REQUIRE(mesh);
+    std::vector<float> mask(mesh->nVerts, 0.0f);
+    mask[60] = 1.0f;
+    REQUIRE(MaskOps::SetMask(*mesh, mask));
+    REQUIRE(prepare());
+    REQUIRE(state.usss.size() == 2);
+    CHECK_FALSE(state.usss.front().restDiffs.count(60));
+    CHECK(state.usss.front().restDiffs.count(61));
+    mesh->MaskFill(1.0f);
+    CHECK_FALSE(prepare());
+    CHECK(state.usss.empty());
+}
+
 TEST_CASE("Squeeze pressure can come from the border or a painted area", "[OutfitProject][Squeeze]") {
     ProjectFixture f(0.2f);
     MeshDeform::ContactMorphOptions options;

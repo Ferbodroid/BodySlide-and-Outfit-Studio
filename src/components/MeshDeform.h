@@ -72,6 +72,16 @@ ContactMorph MakeContactMorph(const std::vector<nifly::Vector3>& bodyVerts,
 							  const std::vector<float>* freedom,
 							  const ContactMorphOptions& options);
 
+// Use breast skin weights and the rest mesh to locate each side. Contact and
+// redistribution use the active shape. Empty if neither side has usable contact.
+std::vector<nifly::Vector3> BreastDeltas(const std::vector<nifly::Vector3>& restBody,
+                                         const std::vector<nifly::Vector3>& body,
+                                         const std::vector<nifly::Triangle>& triangles,
+                                         const MeshAnalysis::BoneWeightMap& weights,
+                                         const std::vector<nifly::Vector3>& cover,
+                                         const std::vector<nifly::Triangle>& coverTris,
+                                         const ContactMorphOptions& options);
+
 // Find the upper rim of a sleeve or stocking on the rest mesh. Evaluate its displacement
 // on the active shape, returning an empty vector when no complete, close-fitting rim is found.
 std::vector<nifly::Vector3> CuffDeltas(const std::vector<nifly::Vector3>& restBody,
@@ -89,6 +99,16 @@ std::vector<nifly::Vector3> SampleContactDeltas(const std::vector<nifly::Vector3
                                                const std::vector<nifly::Vector3>& deltas,
                                                const std::vector<nifly::Vector3>& points,
                                                float radius);
+
+// Push moving followers back to their original gap, or just prevent deeper
+// penetration when preserving all positive gaps would distort a fitted garment.
+void RestoreClearance(const std::vector<nifly::Vector3>& bodyVerts,
+                      const std::vector<nifly::Triangle>& bodyTris,
+                      const std::vector<nifly::Vector3>& bodyDeltas,
+                      const std::vector<nifly::Vector3>& points,
+                      std::vector<nifly::Vector3>& deltas,
+                      float radius,
+                      bool penetrationOnly);
 
 // Deltas for vertices that sit on or near a body, following the body's morph: each moves like the closest point of
 // the body's surface, fully up to three quarters of the radius from it and fading out to nothing at the radius. With
