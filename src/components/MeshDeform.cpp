@@ -10,6 +10,8 @@ See the included LICENSE file
 #include "MeshAnalysis.h"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <cfloat>
 #include <cmath>
 #include <functional>
@@ -436,6 +438,192 @@ ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
 		morph.maxBulge = std::max(morph.maxBulge, morph.offsets[i]);
 	}
 	return morph;
+}
+
+namespace {
+struct LimbWeights {
+    std::vector<float> upper, lower;
+};
+
+// Group twist and auxiliary bones with the same segment, keeping opposite sides separate.
+std::array<LimbWeights, 4> LimbGroups(const MeshAnalysis::BoneWeightMap& weights, size_t count) {
+    std::array<LimbWeights, 4> groups;
+    for (const auto& [name, values] : weights) {
+        if (!values)
+            continue;
+        std::string bone = name;
+        std::transform(bone.begin(), bone.end(), bone.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (bone.compare(0, 4, "npc ") == 0)
+            bone.erase(0, 4);
+        if (bone.size() < 3 || (bone[0] != 'l' && bone[0] != 'r') || bone[1] != ' ')
+            continue;
+        const size_t side = bone[0] == 'l' ? 0 : 1;
+        auto segment = [&](const char* text) { return bone.find(text, 2) != std::string::npos; };
+        const bool arm = segment("upperarm") || segment("forearm");
+        if (!arm && !segment("thigh") && !segment("calf"))
+            continue;
+        auto& group = groups[side + (arm ? 0 : 2)];
+        auto& sums = segment(arm ? "upperarm" : "thigh") ? group.upper : group.lower;
+        sums.resize(count);
+        for (auto [id, weight] : *values)
+            if (id < count)
+                sums[id] += weight;
+    }
+    return groups;
+}
+
+struct LimbFrame {
+    Vector3 center, axis, x, y;
+    float radius = 0.0f;
+
+    // Power iteration on the covariance, starting at the elbow or knee end so the
+    // positive direction always points toward the shoulder or hip.
+    bool Fit(const std::vector<Vector3>& verts, const LimbWeights& weights) {
+        if (weights.upper.empty() || weights.lower.empty())
+            return false;
+        std::vector<Vector3> points;
+        Vector3 distal;
+        size_t count = 0;
+        for (size_t i = 0; i < verts.size(); i++) {
+            if (weights.upper[i] > 0.1f) {
+                points.push_back(verts[i]);
+                center += verts[i];
+            }
+            if (weights.lower[i] > 0.5f) {
+                distal += verts[i];
+                count++;
+            }
+        }
+        if (points.size() < 3 || !count)
+            return false;
+        center /= points.size();
+        axis = center - distal / count;
+        for (auto& point : points)
+            point -= center;
+        for (int pass = 0; pass < 8; pass++) {
+            Vector3 next;
+            for (const auto& p : points)
+                next += p * p.dot(axis);
+            if (next.IsZero(true))
+                return false;
+            next.Normalize();
+            axis = next;
+        }
+        x = axis.cross(std::abs(axis.z) < 0.9f ? Vector3(0, 0, 1) : Vector3(1, 0, 0));
+        x.Normalize();
+        y = axis.cross(x);
+        std::vector<float> radii;
+        for (const auto& p : points)
+            radii.push_back(axis.cross(p).length());
+        auto mid = radii.begin() + radii.size() / 2;
+        std::nth_element(radii.begin(), mid, radii.end());
+        radius = *mid;
+        return radius > 1e-5f;
+    }
+};
+} // namespace
+
+std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
+                               const std::vector<Vector3>& body,
+                               const std::vector<Triangle>& triangles,
+                               const MeshAnalysis::BoneWeightMap& weights,
+                               const std::vector<Vector3>& restCover,
+                               const std::vector<Vector3>& cover,
+                               const ContactMorphOptions& options) {
+    if (restBody.size() != body.size() || restCover.size() != cover.size() || cover.empty() || triangles.empty() || weights.empty())
+        return {};
+    for (const auto* points : {&restBody, &body, &restCover, &cover})
+        for (const auto& p : *points)
+            if (!std::isfinite(p.length2()))
+                return {};
+    for (const auto& t : triangles)
+        if (!ValidTriangle(t, body.size()))
+            return {};
+
+    const float reach = std::max(options.contactDistance, options.tentDistance);
+    const auto rest = MeshAnalysis::ClosestSurfacePoints(restBody, triangles, restCover, reach);
+    const auto active = MeshAnalysis::ClosestSurfacePoints(body, triangles, cover, options.contactDistance);
+    std::vector<float> offsets(body.size());
+    bool found = false;
+    for (const auto& group : LimbGroups(weights, body.size())) {
+        LimbFrame frame;
+        if (!frame.Fit(restBody, group))
+            continue;
+
+        // Follow a sloping rim, including a folded or closed hem with no open mesh edge.
+        constexpr int sectors = 16;
+        auto angle = [&](const Vector3& p) {
+            return (std::atan2(p.dot(frame.y), p.dot(frame.x)) / 6.28318530718f + 1.0f) * sectors;
+        };
+        auto onLimb = [&](const MeshAnalysis::SurfacePoint& hit) {
+            if (hit.triangle < 0)
+                return false;
+            const auto& t = triangles[hit.triangle];
+            return group.upper[t.p1] * hit.u + group.upper[t.p2] * hit.v + group.upper[t.p3] * hit.w > 0.1f;
+        };
+        std::array<float, sectors> rim;
+        rim.fill(-FLT_MAX);
+        for (size_t i = 0; i < rest.size(); i++) {
+            if (!onLimb(rest[i]))
+                continue;
+            const Vector3 p = restCover[i] - frame.center;
+            auto& height = rim[static_cast<int>(angle(p)) % sectors];
+            height = std::max(height, p.dot(frame.axis));
+        }
+        bool complete = true;
+        for (int s = 0; s < sectors; s++)
+            if (rim[s] == -FLT_MAX || std::abs(rim[s] - rim[(s + 1) % sectors]) > frame.radius)
+                complete = false;
+        if (!complete)
+            continue;
+
+        // A weight boundary inside a long garment is not a hem. Check for fabric
+        // continuing past it as well as contact on the current preset.
+        std::array<bool, sectors> close{}, beyond{};
+        for (size_t i = 0; i < cover.size(); i++) {
+            const Vector3 p = restCover[i] - frame.center;
+            const int s = static_cast<int>(angle(p)) % sectors;
+            const float past = (p.dot(frame.axis) - rim[s]) / frame.radius;
+            if (std::abs(past) < 0.5f && onLimb(active[i]))
+                close[s] = true;
+            if (past > 0.25f && past < 1.5f && frame.axis.cross(p).length() < 1.75f * frame.radius)
+                beyond[s] = true;
+        }
+        if (std::count(close.begin(), close.end(), true) < sectors * 3 / 4 || std::count(beyond.begin(), beyond.end(), true) > sectors / 2)
+            continue;
+
+        // Two smooth lobes in units of local radius. Positive distance is inside
+        // the garment. The free side swells toward the shoulder or hip only.
+        auto lobe = [](float distance, float width) {
+            const float t = std::max(0.0f, 1.0f - std::abs(distance) / std::max(width, 1e-4f));
+            return t * t * (3.0f - 2.0f * t);
+        };
+        const ContactMorphOptions defaults;
+        for (size_t i = 0; i < body.size(); i++) {
+            if (group.upper[i] <= 0.0f)
+                continue;
+            const Vector3 p = restBody[i] - frame.center;
+            const float a = angle(p) - 0.5f;
+            const int s = static_cast<int>(a);
+            const float f = a - s;
+            const float height = rim[s % sectors] * (1 - f) + rim[(s + 1) % sectors] * f;
+            const float d = (height - p.dot(frame.axis)) / frame.radius;
+            const float sink = lobe(d - 0.3f, 0.5f * options.depthWidth / defaults.depthWidth);
+            const float swell = lobe(d + 0.5f, 0.6f * options.bulgeWidth / defaults.bulgeWidth);
+            const float scale = frame.radius * std::min(1.0f, group.upper[i] / 0.1f);
+            const float offset = scale * (0.12f * options.bulge / defaults.bulge * swell - 0.18f * options.depth / defaults.depth * sink);
+            if (std::abs(offset) > std::abs(offsets[i]))
+                offsets[i] = offset;
+            if (offset < 0.0f)
+                found = true;
+        }
+    }
+    if (!found)
+        return {};
+    auto deltas = ClippingFixer::OutwardVertexNormals(body, triangles);
+    for (size_t i = 0; i < body.size(); i++)
+        deltas[i] *= offsets[i];
+    return deltas;
 }
 
 std::vector<Vector3> SampleContactDeltas(const std::vector<Vector3>& bodyVerts,

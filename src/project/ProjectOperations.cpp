@@ -1123,6 +1123,17 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     std::vector<Triangle> bodyTris, coverTris;
     project.GetMorphedVerts(body, bodyVerts);
     body->GetTriangles(bodyTris);
+    std::vector<Vector3> restBody, sourceDeltas;
+    MeshAnalysis::BoneWeightMap bones;
+    if (area == SqueezeArea::Cuffs) {
+        project.GetWorkNif()->GetVertsForShape(body, restBody);
+        auto* anim = project.GetWorkAnim();
+        const auto it = anim->shapeBones.find(body->name.get());
+        if (it != anim->shapeBones.end())
+            for (const auto& name : it->second)
+                bones[name] = anim->GetWeightsPtr(body->name.get(), name);
+        sourceDeltas.resize(bodyVerts.size());
+    }
     for (NiShape* shape : covers) {
         if (!shape || shape == body)
             return OpResult::Fail("The reference can't press into itself.");
@@ -1133,6 +1144,35 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             v = transform.ApplyTransform(v);
         std::vector<Triangle> tris;
         shape->GetTriangles(tris);
+
+        if (area == SqueezeArea::Cuffs) {
+            std::vector<Vector3> rest;
+            project.GetWorkNif()->GetVertsForShape(shape, rest);
+            if (rest.size() != verts.size())
+                return OpResult::Fail("Missing rest mesh for " + shape->name.get());
+            std::vector<bool> used(rest.size());
+            for (const auto& t : tris) {
+                if (std::max({t.p1, t.p2, t.p3}) >= rest.size())
+                    return OpResult::Fail("Invalid triangle on " + shape->name.get());
+                used[t.p1] = used[t.p2] = used[t.p3] = true;
+            }
+            size_t count = 0;
+            for (size_t i = 0; i < rest.size(); i++) {
+                if (used[i]) {
+                    rest[count] = transform.ApplyTransform(rest[i]);
+                    verts[count++] = verts[i];
+                }
+            }
+            rest.resize(count);
+            verts.resize(count);
+            const auto cuff = MeshDeform::CuffDeltas(restBody, bodyVerts, bodyTris, bones, rest, verts, options);
+            if (cuff.empty())
+                return OpResult::Fail("No close-fitting upper arm or thigh cuff on " + shape->name.get() + ". Check the reference weights or use Unmasked area.");
+            for (size_t i = 0; i < cuff.size(); i++)
+                if (cuff[i].length2() > sourceDeltas[i].length2())
+                    sourceDeltas[i] = cuff[i];
+            continue;
+        }
 
         // Restrict the pressure source only. The entire garment can still follow the result.
         if (area != SqueezeArea::Surface) {
@@ -1160,9 +1200,12 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             return OpResult::Fail("Invalid triangles or more than 65535 vertices in the pressing shapes.");
     }
 
-    auto morph = MeshDeform::MakeContactMorph(bodyVerts, bodyTris, coverVerts, coverTris, nullptr, options);
-    if (!morph.covered)
-        return OpResult::Fail("No contact found. Check the pressing shapes or increase the contact distance.");
+    if (area != SqueezeArea::Cuffs) {
+        auto morph = MeshDeform::MakeContactMorph(bodyVerts, bodyTris, coverVerts, coverTris, nullptr, options);
+        if (!morph.covered)
+            return OpResult::Fail("No contact found. Check the pressing shapes or increase the contact distance.");
+        sourceDeltas = std::move(morph.deltas);
+    }
 
     UndoStateProject edit;
     auto addShape = [&](NiShape* shape, const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, std::vector<Vector3>& deltas) {
@@ -1189,7 +1232,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         return OpResult{};
     };
 
-    auto bodyDeltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, morph.deltas, bodyVerts, radius);
+    auto bodyDeltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, bodyVerts, radius);
     OpResult result = addShape(body, bodyVerts, bodyTris, bodyDeltas);
     if (!result.ok)
         return result;
@@ -1199,7 +1242,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     // Mask the source of the motion for followers too, without attenuating a soft mask twice on the body.
     const auto weights = MaskOps::FixWeights(GetMesh(body->name.get()));
     for (size_t i = 0; i < weights.size(); i++)
-        morph.deltas[i] *= weights[i];
+        sourceDeltas[i] *= weights[i];
 
     std::unordered_set<NiShape*> seen;
     for (NiShape* shape : followers) {
@@ -1219,7 +1262,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         points.reserve(verts.size());
         for (const Vector3& v : verts)
             points.push_back(transform.ApplyTransform(v));
-        auto deltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, morph.deltas, points, radius);
+        auto deltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, points, radius);
         for (Vector3& delta : deltas)
             delta = inverse.ApplyTransformToDiff(delta);
         result = addShape(shape, verts, tris, deltas);

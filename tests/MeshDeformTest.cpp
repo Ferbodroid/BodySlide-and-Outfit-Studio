@@ -4,6 +4,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 using nifly::Triangle;
@@ -57,6 +58,73 @@ void MakeSphere(float radius, int rings, int segments, std::vector<Vector3>& ver
 	}
 }
 } // namespace
+
+TEST_CASE("Automatic cuffs use the weighted limb axis and the active surface", "[MeshDeform][Squeeze]") {
+    // A limb along X, with its lower end toward negative X. The names describe
+    // the rig only. The detector gets no garment name or reference vertex IDs.
+    constexpr int sides = 32;
+    std::vector<Vector3> body, sleeve;
+    std::vector<Triangle> tris;
+    std::unordered_map<uint16_t, float> upper, lower;
+    for (int ring = -48; ring <= 48; ring++) {
+        for (int i = 0; i < sides; i++) {
+            const float angle = 2 * Pi * i / sides;
+            const Vector3 radial(0, std::cos(angle), std::sin(angle));
+            const auto id = static_cast<uint16_t>(body.size());
+            const Vector3 center(0.25f * ring, 0, 0);
+            body.push_back(center + radial * 2.0f);
+            (ring < -32 ? lower : upper)[id] = 1.0f;
+            if (ring <= 0 && ring >= -24)
+                sleeve.push_back(center + radial * 2.1f);
+            if (ring < 48) {
+                const auto next = static_cast<uint16_t>(id - i + (i + 1) % sides);
+                tris.emplace_back(id, next, id + sides);
+                tris.emplace_back(next, next + sides, id + sides);
+            }
+        }
+    }
+    MeshAnalysis::BoneWeightMap bones{{"NPC R UpperarmTwist1 [RUt1]", &upper}, {"NPC R Forearm [RLar]", &lower}};
+    auto solve = [&](const std::vector<Vector3>& garment) {
+        return MeshDeform::CuffDeltas(body, body, tris, bones, garment, garment, {});
+    };
+    auto d = solve(sleeve);
+    REQUIRE(d.size() == body.size());
+    CHECK(d[46 * sides].y < -0.2f);
+    CHECK(d[52 * sides].y > 0.1f);
+    CHECK(d[30 * sides].IsZero(true));
+    CHECK(d[64 * sides].IsZero(true));
+
+    // Rotating the preset also rotates the motion, with the same vertex membership.
+    auto rotated = [](std::vector<Vector3> points) {
+        for (auto& p : points)
+            p = Vector3(-p.y, p.x, p.z);
+        return points;
+    };
+    bones = {{"NPC L Thigh [LThg]", &upper}, {"NPC L Calf [LClf]", &lower}};
+    auto current = MeshDeform::CuffDeltas(body, rotated(body), tris, bones, sleeve, rotated(sleeve), {});
+    REQUIRE(current.size() == d.size());
+    CHECK(current[46 * sides].x == Catch::Approx(-d[46 * sides].y).margin(1e-5f));
+    CHECK(current[52 * sides].x == Catch::Approx(-d[52 * sides].y).margin(1e-5f));
+
+    auto loose = sleeve;
+    for (auto& p : loose)
+        p.y *= 3.0f;
+    CHECK(MeshDeform::CuffDeltas(body, body, tris, bones, sleeve, loose, {}).empty());
+    auto partial = sleeve;
+    partial.erase(std::remove_if(partial.begin(), partial.end(), [](const Vector3& p) { return p.y > 0.0f; }), partial.end());
+    CHECK(solve(partial).empty());
+
+    // A garment that extends across the end of the painted region has no cuff there.
+    for (auto it = upper.begin(); it != upper.end();) {
+        if (body[it->first].x > -2.0f)
+            it = upper.erase(it);
+        else
+            ++it;
+    }
+    CHECK(solve(sleeve).empty());
+    bones.clear();
+    CHECK(solve(sleeve).empty());
+}
 
 TEST_CASE("Split seams do not create pressure edges", "[MeshAnalysis][Squeeze]") {
     std::vector<Vector3> verts{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, 0}};

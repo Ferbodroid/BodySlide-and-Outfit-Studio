@@ -62,7 +62,7 @@ struct OpResult {
 	}
 };
 
-enum class SqueezeArea { Surface, OpenEdges, Unmasked };
+enum class SqueezeArea { Surface, OpenEdges, Unmasked, Cuffs };
 
 enum class ClippingFixMode { Shapes, Sliders };
 

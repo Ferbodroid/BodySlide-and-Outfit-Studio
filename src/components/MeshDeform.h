@@ -6,6 +6,7 @@ See the included LICENSE file
 #pragma once
 
 #include "Object3d.hpp"
+#include "MeshAnalysis.h"
 
 #include <vector>
 
@@ -70,6 +71,16 @@ ContactMorph MakeContactMorph(const std::vector<nifly::Vector3>& bodyVerts,
 							  const std::vector<nifly::Triangle>& coverTris,
 							  const std::vector<float>* freedom,
 							  const ContactMorphOptions& options);
+
+// Find the upper rim of a sleeve or stocking on the rest mesh. Evaluate its displacement
+// on the active shape, returning an empty vector when no complete, close-fitting rim is found.
+std::vector<nifly::Vector3> CuffDeltas(const std::vector<nifly::Vector3>& restBody,
+                                       const std::vector<nifly::Vector3>& body,
+                                       const std::vector<nifly::Triangle>& triangles,
+                                       const MeshAnalysis::BoneWeightMap& weights,
+                                       const std::vector<nifly::Vector3>& restCover,
+                                       const std::vector<nifly::Vector3>& cover,
+                                       const ContactMorphOptions& options);
 
 // Sample the same displacement field on the body and the outfit. Averaging vectors over a physical radius
 // lets small details move together even where their normals differ or the mesh is very dense.
