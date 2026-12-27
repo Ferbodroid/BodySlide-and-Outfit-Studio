@@ -957,6 +957,119 @@ OpResult ProjectOperations::SetSlidersChecked(const std::map<std::string, bool>&
 	return result;
 }
 
+OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
+                                          const std::vector<NiShape*>& followers,
+                                          const MeshDeform::ContactMorphOptions& options,
+                                          float radius,
+                                          UndoStateProject& state) {
+    NiShape* body = project.GetBaseShape();
+    state = {};
+    if (!body || covers.empty())
+        return OpResult::Fail("Set a reference and select at least one shape that presses into it.");
+    if (project.bPose)
+        return OpResult::Fail("Clear the preview pose before making a squeeze slider.");
+
+    // Solve in the reference's NIF coordinates. A skin or node transform can differ on each piece.
+    AnimInfo* anim = project.GetWorkAnim();
+    auto toBody = [&](NiShape* shape) {
+        return anim->GetTransformGlobalToShape(body).ComposeTransforms(anim->GetTransformShapeToGlobal(shape));
+    };
+    std::vector<Vector3> bodyVerts, coverVerts;
+    std::vector<Triangle> bodyTris, coverTris;
+    project.GetMorphedVerts(body, bodyVerts);
+    body->GetTriangles(bodyTris);
+    for (NiShape* shape : covers) {
+        if (!shape || shape == body)
+            return OpResult::Fail("The reference can't press into itself.");
+        std::vector<Vector3> verts;
+        project.GetMorphedVerts(shape, verts);
+        const size_t offset = coverVerts.size();
+        if (offset + verts.size() > std::numeric_limits<uint16_t>::max())
+            return OpResult::Fail("The pressing shapes exceed 65535 vertices together. Select fewer shapes.");
+
+        const MatTransform transform = toBody(shape);
+        for (const Vector3& v : verts)
+            coverVerts.push_back(transform.ApplyTransform(v));
+        std::vector<Triangle> tris;
+        shape->GetTriangles(tris);
+        for (const Triangle& t : tris) {
+            if (t.p1 >= verts.size() || t.p2 >= verts.size() || t.p3 >= verts.size())
+                return OpResult::Fail("Invalid triangle on " + shape->name.get());
+            coverTris.emplace_back(static_cast<uint16_t>(offset + t.p1), static_cast<uint16_t>(offset + t.p2), static_cast<uint16_t>(offset + t.p3));
+        }
+    }
+
+    auto morph = MeshDeform::MakeContactMorph(bodyVerts, bodyTris, coverVerts, coverTris, nullptr, options);
+    if (!morph.covered)
+        return OpResult::Fail("No contact found. Check the pressing shapes or increase the contact distance.");
+
+    UndoStateProject edit;
+    auto addShape = [&](NiShape* shape, const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, std::vector<Vector3>& deltas) {
+        Mesh* mesh = GetMesh(shape->name.get());
+        if (!mesh || static_cast<size_t>(mesh->nVerts) != verts.size())
+            return OpResult::Fail("Missing or outdated mesh for " + shape->name.get());
+
+        auto weights = MaskOps::FixWeights(mesh);
+        UndoStateShape change;
+        change.shapeName = shape->name.get();
+        std::vector<Vector3> moved = verts;
+        for (size_t i = 0; i < verts.size(); i++) {
+            if (!weights.empty())
+                deltas[i] *= weights[i];
+            if (!deltas[i].IsZero(true)) {
+                change.restDiffs[static_cast<int>(i)] = deltas[i];
+                moved[i] += deltas[i];
+            }
+        }
+        if (MeshAnalysis::CountFlippedTriangles(verts, moved, tris))
+            return OpResult::Fail("Squeeze flips triangles on " + change.shapeName + ". Reduce depth or bulge, or increase the smoothing radius.");
+        if (!change.restDiffs.empty())
+            edit.usss.push_back(std::move(change));
+        return OpResult{};
+    };
+
+    auto bodyDeltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, morph.deltas, bodyVerts, radius);
+    OpResult result = addShape(body, bodyVerts, bodyTris, bodyDeltas);
+    if (!result.ok)
+        return result;
+    if (edit.usss.empty())
+        return OpResult::Fail("No reference vertices moved. Check the mask and depth.");
+
+    // Mask the source of the motion for followers too, without attenuating a soft mask twice on the body.
+    const auto weights = MaskOps::FixWeights(GetMesh(body->name.get()));
+    for (size_t i = 0; i < weights.size(); i++)
+        morph.deltas[i] *= weights[i];
+
+    std::unordered_set<NiShape*> seen;
+    for (NiShape* shape : followers) {
+        if (!seen.insert(shape).second)
+            continue;
+        if (!shape || shape == body)
+            return OpResult::Fail("The reference can't follow itself.");
+        std::vector<Vector3> verts;
+        project.GetMorphedVerts(shape, verts);
+        std::vector<Triangle> tris;
+        shape->GetTriangles(tris);
+        const MatTransform transform = toBody(shape);
+        if (std::fabs(transform.scale) < 1e-8f)
+            return OpResult::Fail("Can't move a shape with zero scale: " + shape->name.get());
+        const MatTransform inverse = transform.InverseTransform();
+        std::vector<Vector3> points;
+        points.reserve(verts.size());
+        for (const Vector3& v : verts)
+            points.push_back(transform.ApplyTransform(v));
+        auto deltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, morph.deltas, points, radius);
+        for (Vector3& delta : deltas)
+            delta = inverse.ApplyTransformToDiff(delta);
+        result = addShape(shape, verts, tris, deltas);
+        if (!result.ok)
+            return result;
+    }
+
+    state = std::move(edit);
+    return {};
+}
+
 OpResult ProjectOperations::ConformSliders(const std::vector<NiShape*>& shapes, const ConformOptions& options) {
 	if (!project.GetBaseShape())
 		return OpResult::Fail("No reference shape is loaded.");

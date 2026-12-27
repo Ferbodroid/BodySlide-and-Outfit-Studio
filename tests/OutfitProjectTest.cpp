@@ -841,6 +841,81 @@ TEST_CASE("Normalizing weights keeps the largest ones up to the bones per vertex
 	CHECK(f.Weight(f.skirt, "Bone1", 1) == Catch::Approx(0.5f));
 }
 
+TEST_CASE("Squeeze uses the visible preset and can be undone without changing the base", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(1.2f);
+    MeshDeform::ContactMorphOptions options;
+    options.tentDistance = 0.0f;
+    UndoStateProject state;
+    CHECK_FALSE(f.ops.PrepareSqueeze({f.skirt}, {}, options, 2.5f, state).ok);
+    REQUIRE(f.ops.SetSliderValues({{"Grow", 1.0f}}).ok);
+
+    // Only the reference is edited unless the skirt also follows it.
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {}, options, 2.5f, state).ok);
+    REQUIRE(state.usss.size() == 1);
+    CHECK(state.usss[0].shapeName == "Body");
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt, f.skirt}, options, 2.5f, state).ok);
+    REQUIRE(state.usss.size() == 2);
+    CHECK_FALSE(f.project.ValidSlider("Squeeze"));
+    CHECK_FALSE(f.editor.undoHistory.CanUndo());
+
+    state.sliderName = "Squeeze";
+    f.project.AddEmptySlider(state.sliderName);
+    f.ops.ApplyShapeEdits(state, false);
+    REQUIRE(f.ops.SetSliderValues({{"Grow", 1.0f}, {"Squeeze", 1.0f}}).ok);
+    auto height = [&](NiShape* shape) {
+        std::vector<Vector3> verts;
+        f.project.GetMorphedVerts(shape, verts);
+        return verts[verts.size() / 2].z;
+    };
+    // An open plane has no inside. Check the amount and that the gap stays the same.
+    const float moved = height(f.body);
+    CHECK(std::fabs(moved - 1.0f) == Catch::Approx(options.depth));
+    CHECK(height(f.skirt) - moved == Catch::Approx(0.2f));
+    f.ops.ApplyShapeEdits(state, true);
+    CHECK(height(f.body) == Catch::Approx(1.0f));
+    CHECK(height(f.skirt) == Catch::Approx(1.2f));
+    f.ops.ApplyShapeEdits(state, false);
+    CHECK(height(f.body) == Catch::Approx(moved));
+    CHECK(height(f.skirt) == Catch::Approx(moved + 0.2f));
+    REQUIRE(f.ops.SetSliderValues({{"Grow", 0.0f}, {"Squeeze", 0.0f}}).ok);
+    CHECK(height(f.body) == Catch::Approx(0.0f).margin(1e-6f));
+    CHECK(height(f.skirt) == Catch::Approx(1.2f));
+}
+
+TEST_CASE("Squeeze respects shape transforms, masks and missing contact", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(5.0f);
+    UndoStateProject state;
+    CHECK_FALSE(f.ops.PrepareSqueeze({f.skirt}, {}, {}, 2.5f, state).ok);
+    nifly::MatTransform transform;
+    transform.scale = 2.0f;
+    transform.translation.z = -9.8f;
+    f.project.GetWorkAnim()->SetTransformShapeToGlobal(f.skirt, transform);
+    Mesh* body = f.host.GetShapeMesh("Body");
+    Mesh* skirt = f.host.GetShapeMesh("Skirt");
+    REQUIRE(body);
+    REQUIRE(skirt);
+    std::vector<float> mask(body->nVerts);
+    mask[0] = 1.0f;
+    mask[1] = 0.5f;
+    REQUIRE(MaskOps::SetMask(*body, mask));
+    mask.assign(skirt->nVerts, 0.0f);
+    mask[0] = 1.0f;
+    REQUIRE(MaskOps::SetMask(*skirt, mask));
+
+    MeshDeform::ContactMorphOptions options;
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 2.5f, state).ok);
+    REQUIRE(state.usss.size() == 2);
+    CHECK_FALSE(state.usss[0].restDiffs.count(0));
+    CHECK_FALSE(state.usss[1].restDiffs.count(0));
+    CHECK(std::fabs(state.usss[0].restDiffs.at(1).z) == Catch::Approx(options.depth / 2));
+    CHECK(state.usss[1].restDiffs.at(16).z == Catch::Approx(state.usss[0].restDiffs.at(1).z));
+    body->MaskFill(1.0f);
+    CHECK_FALSE(f.ops.PrepareSqueeze({f.skirt}, {}, options, 2.5f, state).ok);
+    CHECK(state.usss.empty());
+    CHECK_FALSE(f.ops.PrepareSqueeze({}, {}, options, 2.5f, state).ok);
+    CHECK_FALSE(f.ops.PrepareSqueeze({f.body}, {}, options, 2.5f, state).ok);
+}
+
 TEST_CASE("Fixing clipping leaves masked vertices alone", "[OutfitProject]") {
 	// The skirt lies below the body grid, so it clips everywhere
 	ProjectFixture f(-0.3f);

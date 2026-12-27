@@ -139,6 +139,29 @@ TEST_CASE("A cover presses the body in under it and makes it swell past its edge
 	CHECK(masked.deltas[0].length() < 1e-6f);
 }
 
+TEST_CASE("Squeeze smooths a sharp displacement without moving distant pieces", "[MeshDeform][Squeeze]") {
+    std::vector<Vector3> verts;
+    std::vector<Triangle> tris;
+    MakeGrid(10, 0.1f, verts, tris);
+    std::vector<Vector3> deltas(verts.size());
+    const size_t center = 5 * 11 + 5;
+    deltas[center].x = 0.25f;
+    auto moved = verts;
+    moved[center] += deltas[center];
+    REQUIRE(MeshAnalysis::CountFlippedTriangles(verts, moved, tris) > 0);
+
+    auto smooth = MeshDeform::SampleContactDeltas(verts, tris, deltas, verts, 0.4f);
+    for (size_t i = 0; i < verts.size(); i++)
+        moved[i] = verts[i] + smooth[i];
+    CHECK(MeshAnalysis::CountFlippedTriangles(verts, moved, tris) == 0);
+    CHECK(smooth[center].x > 0.0f);
+    CHECK(smooth[center - 1].x > 0.0f);
+
+    auto follow = MeshDeform::SampleContactDeltas(verts, tris, deltas, {verts[center], Vector3(0.5f, 0.5f, 2.0f)}, 0.4f);
+    CHECK(follow[0] == smooth[center]);
+    CHECK(follow[1].IsZero());
+}
+
 TEST_CASE("Shapes on a body follow its morph and those far from it don't", "[MeshDeform]") {
 	std::vector<Vector3> body;
 	std::vector<Triangle> tris;

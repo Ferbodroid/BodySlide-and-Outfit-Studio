@@ -465,6 +465,49 @@ ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
 	return morph;
 }
 
+std::vector<Vector3> SampleContactDeltas(const std::vector<Vector3>& bodyVerts,
+                                         const std::vector<Triangle>& bodyTris,
+                                         const std::vector<Vector3>& deltas,
+                                         const std::vector<Vector3>& points,
+                                         float radius) {
+    std::vector<Vector3> result(points.size());
+    if (bodyVerts.size() != deltas.size() || radius <= 0.0f)
+        return result;
+
+    // Weight by surface area so a dense patch doesn't pull the whole neighborhood along.
+    std::vector<float> area(bodyVerts.size());
+    for (const Triangle& t : bodyTris) {
+        if (!ValidTriangle(t, bodyVerts.size()))
+            continue;
+        const float a = (bodyVerts[t.p2] - bodyVerts[t.p1]).cross(bodyVerts[t.p3] - bodyVerts[t.p1]).length();
+        for (uint16_t v : {t.p1, t.p2, t.p3})
+            area[v] += a;
+    }
+
+    PointGrid grid(bodyVerts, radius);
+    for (size_t i = 0; i < points.size(); i++) {
+        Vector3 sum;
+        float weight = 0.0f;
+        float closest = radius;
+        grid.ForEachWithin(points[i], radius, [&](int j, float distance) {
+            // Compact Wendland C2 kernel
+            const float s = 1.0f - distance / radius;
+            const float w = area[j] * s * s * s * s * (5.0f - 4.0f * s);
+            if (w > 0.0f) {
+                sum += deltas[j] * w;
+                weight += w;
+                closest = std::min(closest, distance);
+            }
+        });
+        if (weight > 0.0f) {
+            // Fade out at the limit of support, even when only one sample remains.
+            const float f = std::min(1.0f, 4.0f * (1.0f - closest / radius));
+            result[i] = (sum / weight) * (f * f * (3.0f - 2.0f * f));
+        }
+    }
+    return result;
+}
+
 std::vector<Vector3> FollowDeltas(const std::vector<Vector3>& bodyVerts,
 								  const std::vector<Triangle>& bodyTris,
 								  const std::vector<Vector3>& bodyDeltas,
