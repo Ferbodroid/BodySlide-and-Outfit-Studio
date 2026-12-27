@@ -636,6 +636,63 @@ std::vector<Vector3> RigidifyDeltas(const std::vector<Vector3>& verts, const std
 	return result;
 }
 
+bool AppendSurface(const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, std::vector<Vector3>& outVerts, std::vector<Triangle>& outTris) {
+    const size_t offset = outVerts.size();
+    if (offset + verts.size() > UINT16_MAX)
+        return false;
+    for (const Triangle& t : tris)
+        if (std::max({t.p1, t.p2, t.p3}) >= verts.size())
+            return false;
+
+    outVerts.insert(outVerts.end(), verts.begin(), verts.end());
+    for (const Triangle& t : tris)
+        outTris.emplace_back(static_cast<uint16_t>(offset + t.p1), static_cast<uint16_t>(offset + t.p2), static_cast<uint16_t>(offset + t.p3));
+    return true;
+}
+
+// For each vertex of a mesh, whether it lies within distance of an open edge (a hole like the neck, wrists or
+// ankles of a body). Vertices at the same place are welded first, so split UV seams don't count as edges.
+std::vector<bool> NearOpenEdges(const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, float distance, float weldDistance) {
+	std::vector<int> rep(verts.size());
+	for (size_t v = 0; v < verts.size(); v++)
+		rep[v] = static_cast<int>(v);
+	for (auto& group : CoincidentGroups(verts, weldDistance))
+		for (int v : group)
+			rep[v] = group.front();
+
+	std::map<std::pair<int, int>, int> edges;
+	for (auto& t : tris) {
+		const uint16_t p[3] = {t.p1, t.p2, t.p3};
+		if (p[0] >= verts.size() || p[1] >= verts.size() || p[2] >= verts.size())
+			continue;
+		for (int i = 0; i < 3; i++) {
+			int a = rep[p[i]], b = rep[p[(i + 1) % 3]];
+			if (a != b)
+				edges[{std::min(a, b), std::max(a, b)}]++;
+		}
+	}
+
+	std::set<int> boundary;
+	for (auto& e : edges) {
+		if (e.second == 1) {
+			boundary.insert(e.first.first);
+			boundary.insert(e.first.second);
+		}
+	}
+
+	std::vector<bool> closeToEdge(verts.size(), false);
+	if (boundary.empty())
+		return closeToEdge;
+
+	for (size_t v = 0; v < verts.size(); v++)
+		for (int b : boundary)
+			if (verts[v].DistanceTo(verts[b]) <= distance) {
+				closeToEdge[v] = true;
+				break;
+			}
+	return closeToEdge;
+}
+
 std::vector<SurfacePoint> ClosestSurfacePoints(const std::vector<Vector3>& surfaceVerts, const std::vector<Triangle>& surfaceTris, const std::vector<Vector3>& points, float searchRadius) {
 	std::vector<SurfacePoint> result(points.size());
 	if (surfaceVerts.empty() || surfaceTris.empty() || points.empty())

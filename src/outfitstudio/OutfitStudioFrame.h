@@ -671,6 +671,7 @@ private:
 	void ShowSliderProperties(const std::string& sliderName);
 	void OnSliderProperties(wxCommandEvent& event);
 	void OnSliderDataLocations(wxCommandEvent& event);
+	void OnSliderSqueeze(wxCommandEvent& event);
 	void OnSliderFixClipping(wxCommandEvent& event);
 
 	bool ShowClippingFixStrength(float& outStrength);

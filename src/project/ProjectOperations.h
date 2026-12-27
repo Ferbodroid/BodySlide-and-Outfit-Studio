@@ -8,6 +8,7 @@ See the included LICENSE file
 #include "EditorState.h"
 #include "OutfitProject.h"
 #include "components/MeshAnalysis.h"
+#include "components/MeshDeform.h"
 #include "components/MeshRefine.h"
 #include "components/PoseData.h"
 #include "components/SliderPresets.h"
@@ -60,6 +61,8 @@ struct OpResult {
 		return result;
 	}
 };
+
+enum class SqueezeArea { Surface, OpenEdges, Unmasked };
 
 enum class ClippingFixMode { Shapes, Sliders };
 
@@ -375,6 +378,14 @@ public:
 	// Restores the project data. The shape meshes have to be rebuilt afterwards, then RestoreMasks applies the masks.
 	RefreshFlags RestoreSnapshot(const EditSnapshot& snapshot);
 	void RestoreMasks(const EditSnapshot& snapshot);
+
+    // Prepare a new slider at the current preset without changing any project data or undo history.
+    OpResult PrepareSqueeze(const std::vector<nifly::NiShape*>& covers,
+                            const std::vector<nifly::NiShape*>& followers,
+                            const MeshDeform::ContactMorphOptions& options,
+                            float radius,
+                            UndoStateProject& state,
+                            SqueezeArea area = SqueezeArea::Surface);
 
 	// Conforms the sliders of the shapes to the reference shape. Without slider names in the
 	// options, all sliders that aren't zaps or UV sliders are conformed.

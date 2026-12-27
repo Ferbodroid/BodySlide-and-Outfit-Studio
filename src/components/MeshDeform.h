@@ -71,6 +71,14 @@ ContactMorph MakeContactMorph(const std::vector<nifly::Vector3>& bodyVerts,
 							  const std::vector<float>* freedom,
 							  const ContactMorphOptions& options);
 
+// Sample the same displacement field on the body and the outfit. Averaging vectors over a physical radius
+// lets small details move together even where their normals differ or the mesh is very dense.
+std::vector<nifly::Vector3> SampleContactDeltas(const std::vector<nifly::Vector3>& bodyVerts,
+                                               const std::vector<nifly::Triangle>& bodyTris,
+                                               const std::vector<nifly::Vector3>& deltas,
+                                               const std::vector<nifly::Vector3>& points,
+                                               float radius);
+
 // Deltas for vertices that sit on or near a body, following the body's morph: each moves like the closest point of
 // the body's surface, fully up to three quarters of the radius from it and fading out to nothing at the radius. With
 // pointTris the motion is smoothed over the points' mesh so pieces move as a whole, and points that would end up

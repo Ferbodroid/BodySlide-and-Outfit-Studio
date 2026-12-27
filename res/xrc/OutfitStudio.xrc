@@ -2738,6 +2738,10 @@
 				<label>Conform All\tCtrl+Shift+C</label>
 				<help>Conform all outfit shapes to all checked sliders.</help>
 			</object>
+			<object class="wxMenuItem" name="sliderSqueeze">
+				<label>Squeeze...</label>
+				<help>Create a slider where the selected outfit shapes press into the reference.</help>
+			</object>
 			<object class="wxMenuItem" name="sliderFixClipping">
 				<label>Fix Clipping...</label>
 				<help>Fixes clipping of outfit vertices that penetrate the reference shape for the active slider.</help>

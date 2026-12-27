@@ -5,6 +5,8 @@ See the included LICENSE file
 
 #include "MeshDeform.h"
 #include "ClippingFixer.h"
+#include "utils/ParallelFor.h"
+#include "utils/AABBTree.h"
 #include "MeshAnalysis.h"
 
 #include <algorithm>
@@ -266,6 +268,10 @@ ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
 	for (size_t i = 0; i < count; i++)
 		all[i] = static_cast<int>(i);
 
+	for (const Triangle& t : coverTris)
+		if (!ValidTriangle(t, coverVerts.size()))
+			return morph;
+
 	// The direction the body moves in: its outward normals, smoothed so a small bump like a nipple moves back as a
 	// whole instead of spreading out along its own normals
 	std::vector<Vector3> normals = ClippingFixer::OutwardVertexNormals(bodyVerts, bodyTris);
@@ -289,60 +295,28 @@ ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
 	// around the nipple. Copies of a seam vertex are covered together.
 	const float contact = std::max(options.contactDistance, 1e-4f);
 	const float tentReach = std::max(options.tentDistance, contact);
-	std::vector<MeshAnalysis::SurfacePoint> closest = MeshAnalysis::ClosestSurfacePoints(coverVerts, coverTris, bodyVerts, tentReach);
+	// Use one tree for the contact distance, the clearance for bulges and Shrinkwrap's ray query.
+	const float reachToCover = std::max(tentReach, contact + options.bulge);
+	const auto facets = static_cast<uint32_t>(coverTris.size());
+	AABBTree tree(const_cast<Vector3*>(coverVerts.data()), const_cast<Triangle*>(coverTris.data()), facets, 100, 2);
+	std::vector<AABBTriangleDistanceData> distanceData;
+	AABBTree::BuildTriangleDistanceData(coverVerts.data(), coverTris.data(), facets, distanceData);
+	AABBTree::RayOptions ray;
+	ray.maxDistance = tentReach;
+	std::vector<float> distanceToCover(count, FLT_MAX);
 	std::vector<float> covered(count, 0.0f);
-	std::vector<int> tentCandidates;
-	for (size_t i = 0; i < count; i++) {
-		const MeshAnalysis::SurfacePoint& hit = closest[i];
-		if (hit.triangle < 0)
-			continue;
-		if (hit.distance <= contact)
-			covered[i] = 1.0f;
-		else
-			tentCandidates.push_back(static_cast<int>(i));
-	}
-
-	// The cover in front: a line out along the normal meets one of its triangles within the tent distance
-	if (!tentCandidates.empty()) {
-		std::vector<Vector3> centers;
-		for (auto& tri : coverTris)
-			centers.push_back(ValidTriangle(tri, coverVerts.size()) ? (coverVerts[tri.p1] + coverVerts[tri.p2] + coverVerts[tri.p3]) / 3.0f : Vector3());
-		float largest = 0.0f;
-		for (size_t t = 0; t < coverTris.size(); t++)
-			if (ValidTriangle(coverTris[t], coverVerts.size()))
-				for (uint16_t corner : {coverTris[t].p1, coverTris[t].p2, coverTris[t].p3})
-					largest = std::max(largest, centers[t].DistanceTo(coverVerts[corner]));
-		PointGrid triangleGrid(centers, tentReach + largest);
-		for (int i : tentCandidates) {
-			const Vector3& origin = bodyVerts[i];
-			const Vector3& direction = normals[i];
-			bool hit = false;
-			triangleGrid.ForEachWithin(origin, tentReach + largest, [&](int t, float) {
-				const Triangle& tri = coverTris[t];
-				if (hit || !ValidTriangle(tri, coverVerts.size()))
-					return;
-				const Vector3 e1 = coverVerts[tri.p2] - coverVerts[tri.p1];
-				const Vector3 e2 = coverVerts[tri.p3] - coverVerts[tri.p1];
-				const Vector3 p = direction.cross(e2);
-				const float det = e1.dot(p);
-				if (std::fabs(det) < 1e-9f)
-					return;
-				const float inv = 1.0f / det;
-				const Vector3 s = origin - coverVerts[tri.p1];
-				const float u = s.dot(p) * inv;
-				if (u < 0.0f || u > 1.0f)
-					return;
-				const Vector3 q = s.cross(e1);
-				const float v = direction.dot(q) * inv;
-				if (v < 0.0f || u + v > 1.0f)
-					return;
-				const float along = e2.dot(q) * inv;
-				hit = along > 0.0f && along <= tentReach;
-			});
-			if (hit)
+	ParallelFor(count, 256, [&](size_t begin, size_t end) {
+		for (size_t i = begin; i < end; i++) {
+			Vector3 point = bodyVerts[i], closest;
+			uint32_t facet = 0;
+			if (!tree.ClosestFacetInSphere(point, reachToCover, facet, &closest, &distanceData))
+				continue;
+			const float gap = point.DistanceTo(closest);
+			distanceToCover[i] = gap;
+			if (gap <= contact || (gap <= tentReach && tree.NearestRayHit(point, normals[i], ray)))
 				covered[i] = 1.0f;
 		}
-	}
+	});
 	std::vector<float> coveredCopies = covered;
 	AverageWelds(topology, all, coveredCopies);
 	for (size_t i = 0; i < count; i++) {
@@ -445,10 +419,9 @@ ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
 	// The swell only rises as far as the cover leaves room: none right next to it, where the cover's edge flares away
 	// from the body and the body would push through between its vertices, all of it where the cover is far
 	if (options.bulge > 0.0f) {
-		const std::vector<MeshAnalysis::SurfacePoint> room = MeshAnalysis::ClosestSurfacePoints(coverVerts, coverTris, bodyVerts, contact + options.bulge);
 		for (size_t i = 0; i < count; i++)
-			if (morph.offsets[i] > 0.0f && room[i].triangle >= 0)
-				morph.offsets[i] = std::min(morph.offsets[i], std::max(room[i].distance - contact, 0.0f));
+			if (morph.offsets[i] > 0.0f && distanceToCover[i] <= contact + options.bulge)
+				morph.offsets[i] = std::min(morph.offsets[i], std::max(distanceToCover[i] - contact, 0.0f));
 	}
 
 	for (size_t i = 0; i < count; i++) {
@@ -463,6 +436,49 @@ ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
 		morph.maxBulge = std::max(morph.maxBulge, morph.offsets[i]);
 	}
 	return morph;
+}
+
+std::vector<Vector3> SampleContactDeltas(const std::vector<Vector3>& bodyVerts,
+                                         const std::vector<Triangle>& bodyTris,
+                                         const std::vector<Vector3>& deltas,
+                                         const std::vector<Vector3>& points,
+                                         float radius) {
+    std::vector<Vector3> result(points.size());
+    if (bodyVerts.size() != deltas.size() || radius <= 0.0f)
+        return result;
+
+    // Weight by surface area so a dense patch doesn't pull the whole neighborhood along.
+    std::vector<float> area(bodyVerts.size());
+    for (const Triangle& t : bodyTris) {
+        if (!ValidTriangle(t, bodyVerts.size()))
+            continue;
+        const float a = (bodyVerts[t.p2] - bodyVerts[t.p1]).cross(bodyVerts[t.p3] - bodyVerts[t.p1]).length();
+        for (uint16_t v : {t.p1, t.p2, t.p3})
+            area[v] += a;
+    }
+
+    PointGrid grid(bodyVerts, radius);
+    for (size_t i = 0; i < points.size(); i++) {
+        Vector3 sum;
+        float weight = 0.0f;
+        float closest = radius;
+        grid.ForEachWithin(points[i], radius, [&](int j, float distance) {
+            // Compact Wendland C2 kernel
+            const float s = 1.0f - distance / radius;
+            const float w = area[j] * s * s * s * s * (5.0f - 4.0f * s);
+            if (w > 0.0f) {
+                sum += deltas[j] * w;
+                weight += w;
+                closest = std::min(closest, distance);
+            }
+        });
+        if (weight > 0.0f) {
+            // Fade out at the limit of support, even when only one sample remains.
+            const float f = std::min(1.0f, 4.0f * (1.0f - closest / radius));
+            result[i] = (sum / weight) * (f * f * (3.0f - 2.0f * f));
+        }
+    }
+    return result;
 }
 
 std::vector<Vector3> FollowDeltas(const std::vector<Vector3>& bodyVerts,

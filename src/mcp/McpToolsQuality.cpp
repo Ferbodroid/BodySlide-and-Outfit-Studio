@@ -1777,49 +1777,6 @@ McpToolResult ValidateProject(OutfitStudioMcp& mcp, const json& args) {
 	return result;
 }
 
-// For each vertex of a mesh, whether it lies within distance of an open edge (a hole like the neck, wrists or
-// ankles of a body). Vertices at the same place are welded first, so split UV seams don't count as edges.
-std::vector<bool> NearOpenEdges(const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, float distance) {
-	std::vector<int> rep(verts.size());
-	for (size_t v = 0; v < verts.size(); v++)
-		rep[v] = static_cast<int>(v);
-	for (auto& group : MeshAnalysis::CoincidentGroups(verts, SeamTolerance))
-		for (int v : group)
-			rep[v] = group.front();
-
-	std::map<std::pair<int, int>, int> edges;
-	for (auto& t : tris) {
-		const uint16_t p[3] = {t.p1, t.p2, t.p3};
-		if (p[0] >= verts.size() || p[1] >= verts.size() || p[2] >= verts.size())
-			continue;
-		for (int i = 0; i < 3; i++) {
-			int a = rep[p[i]], b = rep[p[(i + 1) % 3]];
-			if (a != b)
-				edges[{std::min(a, b), std::max(a, b)}]++;
-		}
-	}
-
-	std::set<int> boundary;
-	for (auto& e : edges) {
-		if (e.second == 1) {
-			boundary.insert(e.first.first);
-			boundary.insert(e.first.second);
-		}
-	}
-
-	std::vector<bool> closeToEdge(verts.size(), false);
-	if (boundary.empty())
-		return closeToEdge;
-
-	for (size_t v = 0; v < verts.size(); v++)
-		for (int b : boundary)
-			if (verts[v].DistanceTo(verts[b]) <= distance) {
-				closeToEdge[v] = true;
-				break;
-			}
-	return closeToEdge;
-}
-
 McpToolResult AnalysisExclusions(OutfitStudioMcp& mcp, const json& args) {
 	IStudioSession* session = &mcp.Session();
 	OutfitProject& project = mcp.Project();
@@ -1908,7 +1865,7 @@ McpToolResult AnalysisExclusions(OutfitStudioMcp& mcp, const json& args) {
 			NiShape* against = McpAgainstShape(mcp, args, shape);
 			auto surface = RestVerts(project, against);
 			auto surfaceTris = ShapeTriangles(against);
-			auto nearEdge = NearOpenEdges(surface, surfaceTris, McpArgs::Float(args, "edgeDistance", 1.5f));
+			auto nearEdge = MeshAnalysis::NearOpenEdges(surface, surfaceTris, McpArgs::Float(args, "edgeDistance", 1.5f), SeamTolerance);
 			auto closest = MeshAnalysis::ClosestSurfacePoints(surface, surfaceTris, RestVerts(project, shape), 5.0f);
 			for (size_t v = 0; v < count && v < closest.size(); v++) {
 				if (closest[v].triangle < 0)

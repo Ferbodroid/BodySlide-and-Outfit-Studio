@@ -104,12 +104,9 @@ void MergeSurface(const std::vector<std::vector<Vector3>>& vertsOf, const std::v
 
 	outVerts.clear();
 	outTris.clear();
-	for (size_t s = 0; s < vertsOf.size(); s++) {
-		const uint16_t offset = static_cast<uint16_t>(outVerts.size());
-		outVerts.insert(outVerts.end(), vertsOf[s].begin(), vertsOf[s].end());
-		for (auto& t : trisOf[s])
-			outTris.emplace_back(static_cast<uint16_t>(t.p1 + offset), static_cast<uint16_t>(t.p2 + offset), static_cast<uint16_t>(t.p3 + offset));
-	}
+	for (size_t s = 0; s < vertsOf.size(); s++)
+		if (!MeshAnalysis::AppendSurface(vertsOf[s], trisOf[s], outVerts, outTris))
+			throw McpToolError("A surface triangle refers to a missing vertex.");
 }
 
 // The gap the masked vertices next to the unmasked ones have to the surface, their median: fitting the unmasked

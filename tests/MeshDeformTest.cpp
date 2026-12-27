@@ -58,6 +58,42 @@ void MakeSphere(float radius, int rings, int segments, std::vector<Vector3>& ver
 }
 } // namespace
 
+TEST_CASE("Split seams do not create pressure edges", "[MeshAnalysis][Squeeze]") {
+    std::vector<Vector3> verts{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, 0}};
+    std::vector<Triangle> tris{{4, 1, 2}, {0, 3, 1}, {0, 2, 3}, {1, 3, 2}};
+    auto edges = MeshAnalysis::NearOpenEdges(verts, tris, 0.1f, 0.001f);
+    CHECK(edges == std::vector<bool>(verts.size(), false));
+    tris.pop_back();
+    edges = MeshAnalysis::NearOpenEdges(verts, tris, 0.1f, 0.001f);
+    CHECK(edges == std::vector<bool>{false, true, true, true, false});
+
+    std::vector<Vector3> combined(2);
+    std::vector<Triangle> faces;
+    REQUIRE(MeshAnalysis::AppendSurface(verts, tris, combined, faces));
+    CHECK(faces.front().p1 == 6);
+    tris.back().p1 = 5;
+    CHECK_FALSE(MeshAnalysis::AppendSurface(verts, tris, combined, faces));
+    CHECK(combined.size() == 7);
+    CHECK(faces.size() == 3);
+}
+
+TEST_CASE("Squeeze reaches a raised cover only along outward rays", "[MeshDeform][Squeeze]") {
+    std::vector<Vector3> body, cover;
+    std::vector<Triangle> bodyTris, coverTris;
+    MakeSphere(10.0f, 20, 32, body, bodyTris);
+    MakeSphere(11.0f, 24, 40, cover, coverTris);
+    MeshDeform::ContactMorphOptions options;
+    auto covered = [&]() {
+        return MeshDeform::MakeContactMorph(body, bodyTris, cover, coverTris, nullptr, options).covered;
+    };
+    CHECK(covered() == body.size());
+    options.tentDistance = 0.0f;
+    CHECK(covered() == 0);
+    options.tentDistance = 2.0f;
+    MakeSphere(9.0f, 24, 40, cover, coverTris);
+    CHECK(covered() == 0);
+}
+
 TEST_CASE("Flipped triangles are turned back by smoothing the change around them", "[MeshDeform]") {
 	std::vector<Vector3> before;
 	std::vector<Triangle> tris;
@@ -137,6 +173,29 @@ TEST_CASE("A cover presses the body in under it and makes it swell past its edge
 	freedom[0] = 0.0f;
 	MeshDeform::ContactMorph masked = MeshDeform::MakeContactMorph(body, bodyTris, cover, cap, &freedom, options);
 	CHECK(masked.deltas[0].length() < 1e-6f);
+}
+
+TEST_CASE("Squeeze smooths a sharp displacement without moving distant pieces", "[MeshDeform][Squeeze]") {
+    std::vector<Vector3> verts;
+    std::vector<Triangle> tris;
+    MakeGrid(10, 0.1f, verts, tris);
+    std::vector<Vector3> deltas(verts.size());
+    const size_t center = 5 * 11 + 5;
+    deltas[center].x = 0.25f;
+    auto moved = verts;
+    moved[center] += deltas[center];
+    REQUIRE(MeshAnalysis::CountFlippedTriangles(verts, moved, tris) > 0);
+
+    auto smooth = MeshDeform::SampleContactDeltas(verts, tris, deltas, verts, 0.4f);
+    for (size_t i = 0; i < verts.size(); i++)
+        moved[i] = verts[i] + smooth[i];
+    CHECK(MeshAnalysis::CountFlippedTriangles(verts, moved, tris) == 0);
+    CHECK(smooth[center].x > 0.0f);
+    CHECK(smooth[center - 1].x > 0.0f);
+
+    auto follow = MeshDeform::SampleContactDeltas(verts, tris, deltas, {verts[center], Vector3(0.5f, 0.5f, 2.0f)}, 0.4f);
+    CHECK(follow[0] == smooth[center]);
+    CHECK(follow[1].IsZero());
 }
 
 TEST_CASE("Shapes on a body follow its morph and those far from it don't", "[MeshDeform]") {

@@ -17,6 +17,9 @@ See the included LICENSE file
 #include <cstdlib>
 #include <iterator>
 #include <sstream>
+#include <wx/choice.h>
+#include <wx/checklst.h>
+#include <wx/spinctrl.h>
 #include <wx/textctrl.h>
 
 using namespace nifly;
@@ -84,6 +87,159 @@ void OutfitStudioFrame::FixClippingForShape(const std::vector<Vector3>& bodyVert
 
 	if (!uss.pointStartState.empty())
 		usp->usss.push_back(std::move(uss));
+}
+
+void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
+    CloseBrushSettings();
+    NiShape* body = project->GetBaseShape();
+    std::vector<NiShape*> shapes;
+    wxArrayString names;
+    for (auto* item : selectedItems) {
+        NiShape* shape = item ? item->GetShape() : nullptr;
+        if (shape && shape != body) {
+            shapes.push_back(shape);
+            names.Add(wxString::FromUTF8(shape->name.get()));
+        }
+    }
+    if (!body || shapes.empty()) {
+        wxMessageBox(_("Set the body as the reference and select the outfit shapes to squeeze it."), _("Squeeze"), wxOK | wxICON_INFORMATION, this);
+        return;
+    }
+    if (editor.bEditSlider || project->bPose || !GetBusyReason().empty()) {
+        wxMessageBox(_("Finish playback, leave slider edit mode and clear any preview pose first."), _("Squeeze"), wxOK | wxICON_INFORMATION, this);
+        return;
+    }
+
+    wxDialog dlg(this, wxID_ANY, _("Squeeze"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+    auto* layout = new wxBoxSizer(wxVERTICAL);
+    layout->Add(new wxStaticText(&dlg, wxID_ANY, wxString::Format(_("Reference: %s"), wxString::FromUTF8(body->name.get()))), 0, wxALL, 10);
+    auto* lists = new wxFlexGridSizer(2, 5, 10);
+    lists->AddGrowableCol(0);
+    lists->AddGrowableCol(1);
+    lists->AddGrowableRow(1);
+    lists->Add(new wxStaticText(&dlg, wxID_ANY, _("Press into reference")));
+    lists->Add(new wxStaticText(&dlg, wxID_ANY, _("Move with reference")));
+    auto makeList = [&]() {
+        auto* list = new wxCheckListBox(&dlg, wxID_ANY, wxDefaultPosition, dlg.FromDIP(wxSize(175, 100)), names);
+        for (unsigned i = 0; i < list->GetCount(); i++)
+            list->Check(i);
+        lists->Add(list, 1, wxEXPAND);
+        return list;
+    };
+    auto* press = makeList();
+    auto* follow = makeList();
+    layout->Add(lists, 1, wxEXPAND | wxLEFT | wxRIGHT, 10);
+
+    MeshDeform::ContactMorphOptions options;
+    auto* fields = new wxFlexGridSizer(2, 5, 10);
+    fields->AddGrowableCol(1);
+    fields->Add(new wxStaticText(&dlg, wxID_ANY, _("Pressure area")), 0, wxALIGN_CENTER_VERTICAL);
+    auto* area = new wxChoice(&dlg, wxID_ANY);
+    area->Append(_("Whole surface"));
+    area->Append(_("Open edges"));
+    area->Append(_("Unmasked area"));
+    area->SetSelection(0);
+    area->SetToolTip(_("Open edges uses a band twice the depth falloff width. For closed shapes, mask everything except the band that should press in."));
+    fields->Add(area, 0, wxEXPAND);
+    auto field = [&](const wxString& label, double value, double minimum) {
+        fields->Add(new wxStaticText(&dlg, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL);
+        auto* spin = new wxSpinCtrlDouble(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, minimum, 10.0, value, 0.05);
+        spin->SetDigits(2);
+        fields->Add(spin, 0, wxEXPAND);
+        return spin;
+    };
+    auto* depth = field(_("Depth"), options.depth, 0.01);
+    auto* width = field(_("Depth falloff width"), options.depthWidth, 0.05);
+    auto* bulge = field(_("Edge bulge"), options.bulge, 0.0);
+    auto* bulgeWidth = field(_("Bulge width"), options.bulgeWidth, 0.05);
+    auto* contact = field(_("Contact distance"), options.contactDistance, 0.01);
+    auto* tent = field(_("Gap under fabric"), options.tentDistance, 0.0);
+    auto* radius = field(_("Smoothing radius"), 2.5, 0.05);
+    layout->Add(fields, 0, wxALL | wxEXPAND, 10);
+    layout->Add(new wxStaticText(&dlg, wxID_ANY, _("Uses the current slider values and masks.\nSave the reference with the outfit to include the effect.")), 0, wxLEFT | wxRIGHT, 10);
+
+    auto* buttons = new wxBoxSizer(wxHORIZONTAL);
+    auto* preview = new wxButton(&dlg, wxID_ANY, _("Preview"));
+    auto* reset = new wxButton(&dlg, wxID_ANY, _("Show Original"));
+    auto* create = new wxButton(&dlg, wxID_ANY, _("Create Slider..."));
+    preview->SetDefault();
+    buttons->Add(preview);
+    buttons->Add(reset, 0, wxLEFT, 5);
+    buttons->AddStretchSpacer();
+    buttons->Add(create, 0, wxLEFT, 10);
+    buttons->Add(new wxButton(&dlg, wxID_CANCEL), 0, wxLEFT, 5);
+    layout->Add(buttons, 0, wxALL | wxEXPAND, 10);
+    dlg.SetSizerAndFit(layout);
+    dlg.CenterOnParent();
+
+    // Preview changes only the viewport. Cancel leaves the slider data, masks and redo history alone.
+    bool previewShown = false;
+    reset->Disable();
+    auto restore = [&]() {
+        if (previewShown) {
+            previewShown = false;
+            ApplySliders();
+            reset->Disable();
+        }
+    };
+    auto state = std::make_unique<UndoStateProject>();
+    auto prepare = [&]() {
+        restore();
+        std::vector<NiShape*> covers, followers;
+        for (unsigned i = 0; i < shapes.size(); i++) {
+            if (press->IsChecked(i))
+                covers.push_back(shapes[i]);
+            if (follow->IsChecked(i))
+                followers.push_back(shapes[i]);
+        }
+        options.depth = static_cast<float>(depth->GetValue());
+        options.depthWidth = static_cast<float>(width->GetValue());
+        options.bulge = static_cast<float>(bulge->GetValue());
+        options.bulgeWidth = static_cast<float>(bulgeWidth->GetValue());
+        options.contactDistance = static_cast<float>(contact->GetValue());
+        options.tentDistance = static_cast<float>(tent->GetValue());
+        ProjectOperations ops(*project, editor);
+        OpResult result = ops.PrepareSqueeze(covers, followers, options, static_cast<float>(radius->GetValue()), *state, static_cast<SqueezeArea>(area->GetSelection()));
+        if (!result.ok)
+            wxMessageBox(wxString::FromUTF8(result.error), _("Squeeze"), wxOK | wxICON_WARNING, &dlg);
+        return result.ok;
+    };
+    preview->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+        if (!prepare())
+            return;
+        for (const auto& change : state->usss) {
+            NiShape* shape = project->GetWorkNif()->FindBlockByName<NiShape>(change.shapeName);
+            std::vector<Vector3> verts;
+            project->GetMorphedVerts(shape, verts);
+            for (const auto& diff : change.restDiffs)
+                verts[diff.first] += diff.second;
+            glView->UpdateMeshVertices(change.shapeName, &verts, false, true, false);
+        }
+        glView->Render();
+        previewShown = true;
+        reset->Enable();
+    });
+    reset->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { restore(); });
+    create->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+        if (prepare())
+            dlg.EndModal(wxID_OK);
+    });
+    {
+        wxEventBlocker blockCommands(this, wxEVT_MENU);
+        wxEventBlocker blockKeys(glView, wxEVT_CHAR_HOOK);
+        if (dlg.ShowModal() != wxID_OK || state->usss.empty()) {
+            restore();
+            return;
+        }
+    }
+
+    state->sliderName = NewSlider("Squeeze");
+    if (state->sliderName.empty())
+        return;
+    EnterSliderEdit(state->sliderName);
+    ScrollToActiveSlider();
+    glView->ApplyUndoState(editor.undoHistory.PushState(std::move(state)), false);
+    UpdateUndoTools();
 }
 
 void OutfitStudioFrame::OnSliderFixClipping(wxCommandEvent& WXUNUSED(event)) {
