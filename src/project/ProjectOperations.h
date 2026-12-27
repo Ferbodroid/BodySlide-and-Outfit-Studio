@@ -64,6 +64,11 @@ struct OpResult {
 
 enum class SqueezeArea { Surface, OpenEdges, Unmasked, Cuffs, Breasts };
 
+struct SqueezePatch {
+    std::vector<bool> keep;
+    bool refine = false;
+};
+
 enum class ClippingFixMode { Shapes, Sliders };
 
 struct BoneWeightCopyOptions {
@@ -386,10 +391,10 @@ public:
                             float radius,
                             UndoStateProject& state,
                             SqueezeArea area = SqueezeArea::Surface,
-                            bool skinPatch = false);
+                            SqueezePatch* skinPatch = nullptr);
 
     // Turn the outward preview into a separate outfit shape and a slider on that shape only.
-    OpResult CreateSqueezePatch(UndoStateProject& state, const std::string& sliderName, const std::vector<nifly::NiShape*>& covers);
+    OpResult CreateSqueezePatch(UndoStateProject& state, const SqueezePatch& plan, const std::string& sliderName, const std::vector<nifly::NiShape*>& covers);
     void ApplySqueezePatch(UndoStateProject& state, bool undo);
 
 	// Conforms the sliders of the shapes to the reference shape. Without slider names in the

@@ -1107,9 +1107,11 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
                                           float radius,
                                           UndoStateProject& state,
                                           SqueezeArea area,
-                                          bool skinPatch) {
+                                          SqueezePatch* skinPatch) {
     NiShape* body = project.GetBaseShape();
     state = {};
+    if (skinPatch)
+        *skinPatch = {};
     if (!body || covers.empty())
         return OpResult::Fail("Set a reference and select at least one shape that presses into it.");
     if (project.bPose)
@@ -1128,6 +1130,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     project.GetMorphedVerts(body, bodyVerts);
     body->GetTriangles(bodyTris);
     std::vector<Vector3> restBody, sourceDeltas;
+    std::vector<bool> limb;
     MeshAnalysis::BoneWeightMap bones;
     if (area == SqueezeArea::Cuffs || area == SqueezeArea::Breasts) {
         project.GetWorkNif()->GetVertsForShape(body, restBody);
@@ -1170,7 +1173,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             }
             rest.resize(count);
             verts.resize(count);
-            const auto cuff = MeshDeform::CuffDeltas(restBody, bodyVerts, bodyTris, bones, rest, verts, options);
+            const auto cuff = MeshDeform::CuffDeltas(restBody, bodyVerts, bodyTris, bones, rest, verts, options, &limb);
             if (cuff.empty())
                 return OpResult::Fail("No close-fitting upper arm or thigh cuff on " + shape->name.get() + ". Check the reference weights or use Unmasked area.");
             for (size_t i = 0; i < cuff.size(); i++)
@@ -1245,14 +1248,22 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     // A separate piece of skin can only show the bulge. Inward motion would
     // disappear inside the unchanged reference and pull the bulge down with it.
     std::vector<Vector3> normals;
+    std::vector<bool> underCuff;
     if (skinPatch) {
+        underCuff.resize(bodyVerts.size());
         normals = ClippingFixer::OutwardVertexNormals(bodyVerts, bodyTris);
         for (size_t i = 0; i < bodyVerts.size(); i++)
-            if (sourceDeltas[i].dot(normals[i]) <= 0)
+            if (sourceDeltas[i].dot(normals[i]) <= 0) {
+                underCuff[i] = !limb.empty() && !sourceDeltas[i].IsZero(true);
                 sourceDeltas[i] = {};
+            }
     }
 
     auto bodyDeltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, bodyVerts, radius);
+    // The spatial averaging kernel can reach across the gap to the torso.
+    for (size_t i = 0; i < limb.size(); i++)
+        if (!limb[i])
+            bodyDeltas[i] = {};
     if (skinPatch) {
         const auto boundary = MeshAnalysis::NearOpenEdges(bodyVerts, bodyTris, 0, options.weldDistance);
         for (size_t i = 0; i < bodyVerts.size(); i++)
@@ -1265,6 +1276,25 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     if (skinPatch) {
         if (edit.usss.empty())
             return OpResult::Fail("No outward bulge for a skin patch. Check the mask and edge bulge.");
+        // Grow from the unmasked bulge along the mesh. Cuffs need a second
+        // stationary ring and overlap under the garment on the compressed side.
+        std::vector<bool> keep(bodyVerts.size());
+        for (const auto& entry : edit.usss.front().restDiffs)
+            keep[entry.first] = true;
+        for (int ring = 0; ring < (limb.empty() ? 1 : 3); ring++) {
+            auto seeds = keep;
+            if (ring > 0)
+                for (size_t i = 0; i < seeds.size(); i++)
+                    seeds[i] = seeds[i] && limb[i] && (ring == 1 || underCuff[i]);
+            for (const auto& t : bodyTris) {
+                if (std::max({t.p1, t.p2, t.p3}) >= keep.size())
+                    return OpResult::Fail("Invalid triangle in the reference.");
+                if (seeds[t.p1] || seeds[t.p2] || seeds[t.p3])
+                    keep[t.p1] = keep[t.p2] = keep[t.p3] = true;
+            }
+        }
+        skinPatch->keep = std::move(keep);
+        skinPatch->refine = !limb.empty();
         state = std::move(edit);
         return {};
     }
@@ -1308,7 +1338,69 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     return {};
 }
 
-OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const std::string& sliderName, const std::vector<NiShape*>& covers) {
+// Refine only the cropped cuff. Keep the coarse patch if the NIF cannot
+// accommodate the split or the source has non-manifold edges.
+static void RefineSqueezePatch(OutfitProject& project, NiShape* patch, const std::string& sliderName, std::vector<float>& mask) {
+    auto* nif = project.GetWorkNif();
+    const size_t faces = patch->GetNumTriangles();
+    if (patch->GetNumVertices() + 3 * faces > nif->GetVertexLimit() || 4 * faces > nif->GetTriangleLimit())
+        return;
+
+    auto mesh = Mesh::CreateFromShape(nif, patch->name.get());
+    if (!mesh)
+        return;
+    mesh->CalcWeldVerts();
+    std::vector<bool> all(patch->GetNumVertices(), true);
+    UndoStateShape refine;
+    // Flat midpoints stay below the idle body as its sliders change.
+    if (!project.PrepareRefineMesh(patch, refine, all, mesh->weldVerts, true))
+        return;
+
+    // Two valid endpoints can have more distinct bones together than the
+    // game allows at their midpoint. Leave original body weights alone.
+    const size_t limit = project.GetBonesPerVertexLimit(patch);
+    for (auto& v : refine.addVerts) {
+        if (v.weights.size() <= limit)
+            continue;
+        std::vector<float> weights;
+        for (const auto& bone : v.weights)
+            weights.push_back(bone.w);
+        MeshAnalysis::LimitWeights(weights, static_cast<int>(limit), 0.0f);
+        for (size_t i = 0; i < weights.size(); i++)
+            v.weights[i].w = weights[i];
+        v.weights.erase(std::remove_if(v.weights.begin(), v.weights.end(), [](const auto& bone) { return bone.w == 0; }), v.weights.end());
+    }
+    project.ApplyShapeMeshUndo(patch, mask, refine, false);
+
+    // Round the bulge on the finer mesh without moving masked vertices or
+    // the stationary border. Only the new slider receives this pass.
+    auto* press = project.GetDiffSet(project.activeSet[sliderName], patch);
+    if (!press || press->empty())
+        return;
+    std::vector<Vector3> verts;
+    std::vector<Triangle> tris;
+    project.GetMorphedVerts(patch, verts);
+    patch->GetTriangles(tris);
+    std::vector<Vector3> deltas(verts.size());
+    for (const auto& [i, delta] : *press)
+        deltas[i] = delta;
+    float length = 0.0f;
+    for (const auto& t : tris)
+        length += verts[t.p1].DistanceTo(verts[t.p2]) + verts[t.p2].DistanceTo(verts[t.p3]) + verts[t.p3].DistanceTo(verts[t.p1]);
+    const auto smooth = MeshDeform::SampleContactDeltas(verts, tris, deltas, verts, 2 * length / (3 * tris.size()));
+    auto moved = verts;
+    TargetDataDiffs result;
+    for (const auto& [i, delta] : *press) {
+        if (!delta.IsZero(true)) {
+            result[i] = smooth[i];
+            moved[i] += smooth[i];
+        }
+    }
+    if (!MeshAnalysis::CountFlippedTriangles(verts, moved, tris))
+        project.SetSliderFromDiff(sliderName, patch, result);
+}
+
+OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const SqueezePatch& plan, const std::string& sliderName, const std::vector<NiShape*>& covers) {
     NiShape* body = project.GetBaseShape();
     if (!body || state.usss.size() != 1 || state.usss.front().shapeName != body->name.get() || covers.empty())
         return OpResult::Fail("Prepare a skin patch on the current reference first.");
@@ -1319,24 +1411,17 @@ OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const st
         || project.TargetToShape(name) != name || project.ShapeToTarget(name) != name)
         return OpResult::Fail("Choose a unique name for the slider and its skin patch.");
 
-    // Keep every triangle touching a moving vertex. The extra ring has zero
-    // displacement, so the cut edge stays stationary at every slider value.
     const auto& movement = state.usss.front().restDiffs;
     std::vector<Triangle> tris;
     body->GetTriangles(tris);
     std::vector<Vector3> verts;
     nif->GetVertsForShape(body, verts);
-    std::vector<bool> keep(verts.size());
-    for (const auto& t : tris) {
-        if (std::max({t.p1, t.p2, t.p3}) >= verts.size())
-            return OpResult::Fail("Invalid triangle in the reference.");
-        if (movement.count(t.p1) || movement.count(t.p2) || movement.count(t.p3))
-            keep[t.p1] = keep[t.p2] = keep[t.p3] = true;
-    }
+    if (plan.keep.size() != verts.size())
+        return OpResult::Fail("Prepare the skin patch again on the current reference.");
     std::unordered_map<uint16_t, float> remove;
     TargetDataDiffs diff;
     for (size_t i = 0; i < verts.size(); i++) {
-        if (!keep[i])
+        if (!plan.keep[i])
             remove.emplace(i, 1.0f);
         else if (auto it = movement.find(i); it != movement.end())
             diff.emplace(i, it->second);
@@ -1384,9 +1469,12 @@ OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const st
     nif->SetVertsForShape(patch, verts);
     project.activeSet.CreateSlider(sliderName);
     project.SetSliderFromDiff(sliderName, patch, diff);
-    project.SliderValue(sliderName) = 1.0f;
     std::vector<float> mask;
     project.ApplyShapeMeshUndo(patch, mask, trim, false);
+
+    if (plan.refine)
+        RefineSqueezePatch(project, patch, sliderName, mask);
+    project.SliderValue(sliderName) = 1.0f;
     if (!slot.empty())
         nif->SetShapePartitions(patch, slot, std::vector<int>(patch->GetNumTriangles(), 0));
     project.SetTextures(patch);

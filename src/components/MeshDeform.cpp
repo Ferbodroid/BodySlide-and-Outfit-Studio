@@ -699,7 +699,8 @@ std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
                                const MeshAnalysis::BoneWeightMap& weights,
                                const std::vector<Vector3>& restCover,
                                const std::vector<Vector3>& cover,
-                               const ContactMorphOptions& options) {
+                               const ContactMorphOptions& options,
+                               std::vector<bool>* limb) {
     if (restBody.size() != body.size() || restCover.size() != cover.size() || cover.empty() || triangles.empty() || weights.empty())
         return {};
     for (const auto* points : {&restBody, &body, &restCover, &cover})
@@ -713,6 +714,8 @@ std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
     const float reach = std::max(options.contactDistance, options.tentDistance);
     const auto rest = MeshAnalysis::ClosestSurfacePoints(restBody, triangles, restCover, reach);
     const auto active = MeshAnalysis::ClosestSurfacePoints(body, triangles, cover, options.contactDistance);
+    if (limb)
+        limb->resize(body.size());
     std::vector<float> offsets(body.size());
     bool found = false;
     for (const auto& group : LimbGroups(weights, body.size())) {
@@ -770,8 +773,12 @@ std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
         };
         const ContactMorphOptions defaults;
         for (size_t i = 0; i < body.size(); i++) {
-            if (group.upper[i] <= 0.0f)
+            // The arm also paints part of the ribs near the armpit. Require
+            // majority influence from this segment, including its twist bones.
+            if (group.upper[i] < 0.5f)
                 continue;
+            if (limb)
+                (*limb)[i] = true;
             const Vector3 p = restBody[i] - frame.center;
             const float a = angle(p) - 0.5f;
             const int s = static_cast<int>(a);
@@ -780,8 +787,7 @@ std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
             const float d = (height - p.dot(frame.axis)) / frame.radius;
             const float sink = lobe(d - 0.3f, 0.5f * options.depthWidth / defaults.depthWidth);
             const float swell = lobe(d + 0.5f, 0.6f * options.bulgeWidth / defaults.bulgeWidth);
-            const float scale = frame.radius * std::min(1.0f, group.upper[i] / 0.1f);
-            const float offset = scale * (0.12f * options.bulge / defaults.bulge * swell - 0.18f * options.depth / defaults.depth * sink);
+            const float offset = frame.radius * (0.12f * options.bulge / defaults.bulge * swell - 0.18f * options.depth / defaults.depth * sink);
             if (std::abs(offset) > std::abs(offsets[i]))
                 offsets[i] = offset;
             if (offset < 0.0f)

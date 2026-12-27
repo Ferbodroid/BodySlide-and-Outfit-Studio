@@ -201,6 +201,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     });
     auto state = std::make_unique<UndoStateProject>();
     std::vector<NiShape*> covers;
+    SqueezePatch plan;
     auto prepare = [&]() {
         restore();
         covers.clear();
@@ -218,7 +219,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         options.contactDistance = static_cast<float>(contact->GetValue());
         options.tentDistance = static_cast<float>(tent->GetValue());
         ProjectOperations ops(*project, editor);
-        OpResult result = ops.PrepareSqueeze(covers, followers, options, static_cast<float>(radius->GetValue()), *state, static_cast<SqueezeArea>(area->GetSelection()), patch->IsChecked());
+        OpResult result = ops.PrepareSqueeze(covers, followers, options, static_cast<float>(radius->GetValue()), *state, static_cast<SqueezeArea>(area->GetSelection()), patch->IsChecked() ? &plan : nullptr);
         if (!result.ok)
             wxMessageBox(wxString::FromUTF8(result.error), _("Squeeze"), wxOK | wxICON_WARNING, &dlg);
         return result.ok;
@@ -250,7 +251,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             const std::string name{GetTextFromUser(prompt, _("Generate Skin Patch"), wxString::FromUTF8(suggested), &dlg).ToUTF8()};
             if (name.empty())
                 return;
-            auto result = ProjectOperations(*project, editor).CreateSqueezePatch(*state, name, covers);
+            auto result = ProjectOperations(*project, editor).CreateSqueezePatch(*state, plan, name, covers);
             if (!result.ok) {
                 wxMessageBox(wxString::FromUTF8(result.error), _("Squeeze"), wxOK | wxICON_WARNING, &dlg);
                 return;

@@ -938,14 +938,18 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     UndoStateProject state;
     MeshDeform::ContactMorphOptions options;
     options.bulgeWidth = 0.7f;
+    SqueezePatch plan;
     auto prepare = [&]() {
-        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 1.0f, state, SqueezeArea::Surface, true);
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 1.0f, state, SqueezeArea::Surface, &plan);
     };
     REQUIRE(prepare().ok);
     REQUIRE(state.usss.size() == 1);
     REQUIRE(nif->GetShapes().size() == 2);
-    CHECK_FALSE(f.ops.CreateSqueezePatch(state, "Grow", {f.skirt}).ok);
-    REQUIRE(f.ops.CreateSqueezePatch(state, "Press", {f.skirt}).ok);
+    CHECK_FALSE(f.ops.CreateSqueezePatch(state, plan, "Grow", {f.skirt}).ok);
+    REQUIRE_FALSE(plan.refine);
+    plan.refine = GENERATE(false, true);
+    const auto kept = static_cast<size_t>(std::count(plan.keep.begin(), plan.keep.end(), true));
+    REQUIRE(f.ops.CreateSqueezePatch(state, plan, "Press", {f.skirt}).ok);
     auto check = [&]() {
         CHECK(f.project.GetBaseShape() == f.body);
         CHECK(*nif->GetVertsForShape(f.body) == body);
@@ -954,7 +958,10 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
         CHECK_FALSE(f.project.GetDiffSet(f.project.activeSet["Press"], f.skirt));
         auto patch = nif->FindBlockByName<NiShape>("Press Skin");
         REQUIRE(patch);
-        REQUIRE(patch->GetNumVertices() < body.size());
+        if (plan.refine)
+            REQUIRE(patch->GetNumVertices() > kept);
+        else
+            REQUIRE(patch->GetNumVertices() == kept);
         auto* press = f.project.GetDiffSet(f.project.activeSet["Press"], patch);
         auto* grow = f.project.GetDiffSet(f.project.activeSet["Grow"], patch);
         REQUIRE(press);
@@ -970,10 +977,16 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
         REQUIRE(uvs);
         REQUIRE(uvs->size() == verts.size());
         for (uint16_t i = 0; i < verts.size(); ++i) {
-            const auto original = static_cast<size_t>(verts[i].y * 11 + verts[i].x);
-            REQUIRE(original < bodyUVs.size());
-            CHECK((*uvs)[i].u == bodyUVs[original].u);
-            CHECK((*uvs)[i].v == bodyUVs[original].v);
+            if (i < kept) {
+                const auto original = static_cast<size_t>(verts[i].y * 11 + verts[i].x);
+                REQUIRE(original < bodyUVs.size());
+                CHECK((*uvs)[i].u == bodyUVs[original].u);
+                CHECK((*uvs)[i].v == bodyUVs[original].v);
+            }
+            else {
+                CHECK((*uvs)[i].u == Catch::Approx(verts[i].x / 10).margin(0.001f));
+                CHECK((*uvs)[i].v == Catch::Approx(verts[i].y / 10).margin(0.001f));
+            }
             CHECK(f.Weight(patch, "BoneRight", i) == Catch::Approx(verts[i].x / 10));
             CHECK(grow->at(i).z == 1.0f);
             if (border[i])

@@ -170,6 +170,22 @@ TEST_CASE("Automatic cuffs use the weighted limb axis and the active surface", "
     CHECK(d[30 * sides].IsZero(true));
     CHECK(d[64 * sides].IsZero(true));
 
+    // A nearby piece of torso shares some upper-arm influence. It sits in
+    // the bulge band and within smoothing distance of the arm.
+    const auto rib = static_cast<uint16_t>(body.size());
+    body.insert(body.end(), {{1, 2.5f, 0}, {1, 2.5f, 0.25f}, {1.25f, 2.5f, 0}});
+    tris.emplace_back(rib, rib + 1, rib + 2);
+    for (int i = 0; i < 3; i++)
+        upper[rib + i] = 0.15f;
+    std::vector<bool> limb;
+    d = MeshDeform::CuffDeltas(body, body, tris, bones, sleeve, sleeve, {}, &limb);
+    REQUIRE(d.size() == body.size());
+    REQUIRE(limb.size() == body.size());
+    CHECK(limb[52 * sides]);
+    CHECK_FALSE(limb[rib]);
+    CHECK(d[rib].IsZero(true));
+    CHECK_FALSE(MeshDeform::SampleContactDeltas(body, tris, d, {body[rib]}, 2.5f).front().IsZero(true));
+
     // Rotating the preset also rotates the motion, with the same vertex membership.
     auto rotated = [](std::vector<Vector3> points) {
         for (auto& p : points)

@@ -90,7 +90,8 @@ std::vector<nifly::Vector3> CuffDeltas(const std::vector<nifly::Vector3>& restBo
                                        const MeshAnalysis::BoneWeightMap& weights,
                                        const std::vector<nifly::Vector3>& restCover,
                                        const std::vector<nifly::Vector3>& cover,
-                                       const ContactMorphOptions& options);
+                                       const ContactMorphOptions& options,
+                                       std::vector<bool>* limb = nullptr);
 
 // Sample the same displacement field on the body and the outfit. Averaging vectors over a physical radius
 // lets small details move together even where their normals differ or the mesh is very dense.
