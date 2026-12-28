@@ -323,7 +323,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto last = settings();
     std::optional<OpResult> prepared;
 
-    std::map<std::string, SqueezePreviewShape> shown;
+    using PreviewShapes = std::map<std::string, SqueezePreviewShape>;
+    PreviewShapes shown;
     const auto displaySettings = glView->gls.GetDisplaySettings();
     auto setHeatmap = [&](bool enabled) {
         auto view = displaySettings;
@@ -410,7 +411,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto showPreview = [&](bool autoUpdate) {
         if (!prepare(autoUpdate))
             return;
-        decltype(shown) previous;
+        PreviewShapes previous;
         previous.swap(shown);
         for (const auto& change : state->usss) {
             const auto& name = change.shapeName;
