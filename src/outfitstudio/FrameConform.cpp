@@ -14,15 +14,20 @@ See the included LICENSE file
 #include "files/HkxFile.h"
 #include "components/ClippingFixer.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
+#include <map>
+#include <optional>
 #include <sstream>
+#include <tuple>
 #include <wx/choice.h>
 #include <wx/checkbox.h>
 #include <wx/checklst.h>
 #include <wx/spinctrl.h>
 #include <wx/textctrl.h>
+#include <wx/timer.h>
 
 using namespace nifly;
 
@@ -89,6 +94,52 @@ void OutfitStudioFrame::FixClippingForShape(const std::vector<Vector3>& bodyVert
 
 	if (!uss.pointStartState.empty())
 		usp->usss.push_back(std::move(uss));
+}
+
+namespace {
+// The slider pose stays fixed while the modal dialog is open. Keep the original
+// positions and only compute normals if the heatmap is requested.
+struct SqueezePreviewShape {
+    NiShape* shape = nullptr;
+    Mesh* mesh = nullptr;
+    std::vector<Vector3> original, normals;
+    std::unique_ptr<Vector3[]> savedColors;
+    bool savedOverride = false, savedAlpha = false;
+
+    void ShowHeatmap(const UndoStateShape& change) {
+        if (!mesh->vcolors)
+            return;
+        if (normals.empty()) {
+            std::vector<Triangle> tris;
+            shape->GetTriangles(tris);
+            normals = ClippingFixer::OutwardVertexNormals(original, tris);
+        }
+        if (!savedColors) {
+            savedColors = std::move(mesh->vcolors);
+            savedOverride = mesh->overrideVertexColors;
+            savedAlpha = mesh->vertexAlpha;
+            mesh->vcolors = std::make_unique<Vector3[]>(mesh->nVerts);
+            mesh->overrideVertexColors = true;
+            mesh->vertexAlpha = false;
+        }
+        const Vector3 gray(0.5f, 0.5f, 0.5f);
+        mesh->ColorFill(gray);
+        for (const auto& [i, delta] : change.restDiffs) {
+            const float distance = delta.dot(normals[i]);
+            const Vector3 color = distance < 0 ? Vector3(1, 0, 0) : Vector3(0, 1, 0);
+            mesh->vcolors[i] = gray + (color - gray) * std::sqrt(std::min(1.0f, std::abs(distance)));
+        }
+    }
+
+    void RestoreColors() {
+        if (!savedColors)
+            return;
+        mesh->vcolors = std::move(savedColors);
+        mesh->overrideVertexColors = savedOverride;
+        mesh->vertexAlpha = savedAlpha;
+        mesh->QueueUpdate(Mesh::UpdateType::VertexColors);
+    }
+};
 }
 
 void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
@@ -165,6 +216,14 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto* patch = new wxCheckBox(&dlg, wxID_ANY, _("Generate skin patch"));
     patch->SetToolTip(_("Apply the bulge to a separate skin patch. Checked outfit shapes still move. Use a full body reference to locate cuffs."));
     layout->Add(patch, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    auto* display = new wxBoxSizer(wxHORIZONTAL);
+    auto* automatic = new wxCheckBox(&dlg, wxID_ANY, _("Auto preview"));
+    auto* heatmap = new wxCheckBox(&dlg, wxID_ANY, _("Heatmap (red in, green out)"));
+    automatic->SetToolTip(_("Preview after you change a setting. Show Original pauses the preview until the next change."));
+    heatmap->SetToolTip(_("Colors show movement along the surface normal. Gray is zero. Full color is one NIF unit or more."));
+    display->Add(automatic, 0, wxRIGHT, 10);
+    display->Add(heatmap);
+    layout->Add(display, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
     auto* note = new wxStaticText(&dlg, wxID_ANY, _("Uses the current slider values and masks.\nSave the reference with the outfit to include the effect."));
     layout->Add(note, 0, wxLEFT | wxRIGHT, 10);
 
@@ -183,64 +242,164 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     dlg.CenterOnParent();
 
     // Preview changes only the viewport. Cancel leaves the slider data, masks and redo history alone.
-    bool previewShown = false;
+    wxTimer timer(&dlg);
     reset->Disable();
-    auto restore = [&]() {
-        if (previewShown) {
-            previewShown = false;
-            ApplySliders();
-            reset->Disable();
-        }
-    };
     const wxString originalNote = note->GetLabel();
-    patch->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
-        restore();
+    auto updateNote = [&]() {
         note->SetLabel(patch->IsChecked() ? _("The original reference stays unchanged.\nSave the accessory without the full reference.") : originalNote);
-        dlg.GetSizer()->Fit(&dlg);
-    });
+        dlg.Layout();
+    };
     auto state = std::make_unique<UndoStateProject>();
-    std::vector<NiShape*> covers;
     SqueezePatch plan;
-    auto prepare = [&]() {
-        restore();
-        covers.clear();
-        std::vector<NiShape*> followers;
+    auto settings = [&]() {
+        std::vector<NiShape*> covers, followers;
         for (unsigned i = 0; i < shapes.size(); i++) {
             if (press->IsChecked(i))
                 covers.push_back(shapes[i]);
             if (follow->IsChecked(i))
                 followers.push_back(shapes[i]);
         }
-        options.depth = static_cast<float>(depth->GetValue());
-        options.depthWidth = static_cast<float>(width->GetValue());
-        options.bulge = static_cast<float>(bulge->GetValue());
-        options.bulgeWidth = static_cast<float>(bulgeWidth->GetValue());
-        options.contactDistance = static_cast<float>(contact->GetValue());
-        options.tentDistance = static_cast<float>(tent->GetValue());
-        ProjectOperations ops(*project, editor);
-        OpResult result = ops.PrepareSqueeze(covers, followers, options, static_cast<float>(radius->GetValue()), *state, static_cast<SqueezeArea>(area->GetSelection()), patch->IsChecked() ? &plan : nullptr);
-        if (!result.ok)
-            wxMessageBox(wxString::FromUTF8(result.error), _("Squeeze"), wxOK | wxICON_WARNING, &dlg);
-        return result.ok;
+        return std::make_tuple(std::move(covers), std::move(followers), static_cast<SqueezeArea>(area->GetSelection()), patch->IsChecked(),
+                               depth->GetValue(), width->GetValue(), bulge->GetValue(), bulgeWidth->GetValue(),
+                               contact->GetValue(), tent->GetValue(), radius->GetValue());
     };
-    preview->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
-        if (!prepare())
+    auto last = settings();
+    std::optional<OpResult> prepared;
+
+    std::map<std::string, SqueezePreviewShape> shown;
+    const auto displaySettings = glView->gls.GetDisplaySettings();
+    auto setHeatmap = [&](bool enabled) {
+        auto view = displaySettings;
+        if (enabled) {
+            for (const auto& change : state->usss)
+                shown.at(change.shapeName).ShowHeatmap(change);
+            view.vertexColors = true;
+            view.textures = view.tints = view.mask = view.weightColors = false;
+        }
+        else {
+            for (auto& entry : shown)
+                entry.second.RestoreColors();
+        }
+        glView->gls.SetDisplaySettings(view);
+    };
+    auto restore = [&]() {
+        timer.Stop();
+        if (shown.empty())
             return;
+        if (heatmap->IsChecked())
+            setHeatmap(false);
+        for (auto& [name, item] : shown)
+            glView->UpdateMeshVertices(name, &item.original, false, true, false);
+        shown.clear();
+        glView->Render();
+        reset->Disable();
+    };
+
+    // The dialog is modal. The same solution can be shown again or committed until its inputs change.
+    auto prepare = [&](bool autoUpdate) {
+        timer.Stop();
+        auto next = settings();
+        const bool unchanged = next == last;
+        if (unchanged && (autoUpdate || !shown.empty()))
+            return false;
+        if (!prepared || !unchanged) {
+            last = std::move(next);
+            const auto& [covers, followers, mode, makePatch, d, w, b, bw, dist, gap, smoothing] = last;
+            options.depth = static_cast<float>(d);
+            options.depthWidth = static_cast<float>(w);
+            options.bulge = static_cast<float>(b);
+            options.bulgeWidth = static_cast<float>(bw);
+            options.contactDistance = static_cast<float>(dist);
+            options.tentDistance = static_cast<float>(gap);
+            ProjectOperations ops(*project, editor);
+            prepared = ops.PrepareSqueeze(covers, followers, options, static_cast<float>(smoothing), *state, mode, makePatch ? &plan : nullptr);
+            updateNote();
+        }
+        if (!prepared->ok) {
+            restore();
+            const wxString error = wxString::FromUTF8(prepared->error);
+            if (autoUpdate) {
+                note->SetLabel(error);
+                note->Wrap(dlg.GetClientSize().x - 20);
+                dlg.Layout();
+            }
+            else
+                wxMessageBox(error, _("Squeeze"), wxOK | wxICON_WARNING, &dlg);
+        }
+        return prepared->ok;
+    };
+    auto showPreview = [&](bool autoUpdate) {
+        if (!prepare(autoUpdate))
+            return;
+        decltype(shown) previous;
+        previous.swap(shown);
         for (const auto& change : state->usss) {
-            NiShape* shape = project->GetWorkNif()->FindBlockByName<NiShape>(change.shapeName);
-            std::vector<Vector3> verts;
-            project->GetMorphedVerts(shape, verts);
+            const auto& name = change.shapeName;
+            if (auto existing = previous.extract(name))
+                shown.insert(std::move(existing));
+            auto& item = shown[name];
+            if (!item.shape) {
+                item.shape = project->GetWorkNif()->FindBlockByName<NiShape>(name);
+                item.mesh = glView->GetMesh(name);
+                project->GetMorphedVerts(item.shape, item.original);
+            }
+            auto verts = item.original;
             for (const auto& diff : change.restDiffs)
                 verts[diff.first] += diff.second;
-            glView->UpdateMeshVertices(change.shapeName, &verts, false, true, false);
+            glView->UpdateMeshVertices(name, &verts, false, true, false);
         }
+        // A follower may have been unchecked or lost contact.
+        for (auto& [name, item] : previous) {
+            item.RestoreColors();
+            glView->UpdateMeshVertices(name, &item.original, false, true, false);
+        }
+        if (heatmap->IsChecked())
+            setHeatmap(true);
         glView->Render();
-        previewShown = true;
         reset->Enable();
+    };
+    // Typing and spinning can both report the same edit. Wait for a short
+    // pause, then compare the actual settings before starting a solve.
+    auto changed = [&](wxCommandEvent&) {
+        if (automatic->IsChecked())
+            timer.StartOnce(180);
+    };
+    const auto spins = {depth, width, bulge, bulgeWidth, contact, tent, radius};
+    for (auto* spin : spins) {
+        spin->Bind(wxEVT_TEXT, changed);
+        spin->Bind(wxEVT_SPINCTRLDOUBLE, changed);
+    }
+    press->Bind(wxEVT_CHECKLISTBOX, changed);
+    follow->Bind(wxEVT_CHECKLISTBOX, changed);
+    area->Bind(wxEVT_CHOICE, changed);
+    patch->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent& event) {
+        if (!automatic->IsChecked())
+            restore();
+        updateNote();
+        changed(event);
     });
+    automatic->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) { timer.Stop(); });
+    dlg.Bind(wxEVT_TIMER, [&](wxTimerEvent&) {
+        if (!automatic->IsChecked())
+            return;
+        for (auto* spin : spins) {
+            double value;
+            if (!spin->GetTextValue().ToDouble(&value) || !std::isfinite(value) || value < spin->GetMin() || value > spin->GetMax())
+                return;
+        }
+        showPreview(true);
+    }, timer.GetId());
+    heatmap->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
+        if (shown.empty())
+            return;
+        setHeatmap(heatmap->IsChecked());
+        glView->Render();
+    });
+    preview->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { showPreview(false); });
     reset->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { restore(); });
     create->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
-        if (!prepare())
+        restore();
+        if (!prepare(false))
             return;
         if (patch->IsChecked()) {
             std::string suggested = "Squeeze";
@@ -250,6 +409,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             const std::string name{GetTextFromUser(prompt, _("Generate Skin Patch"), wxString::FromUTF8(suggested), &dlg).ToUTF8()};
             if (name.empty())
                 return;
+            const auto& covers = std::get<0>(last);
             auto result = ProjectOperations(*project, editor).CreateSqueezePatch(*state, plan, name, covers);
             if (!result.ok) {
                 wxMessageBox(wxString::FromUTF8(result.error), _("Squeeze"), wxOK | wxICON_WARNING, &dlg);
