@@ -1101,15 +1101,61 @@ OpResult ProjectOperations::SetSlidersChecked(const std::map<std::string, bool>&
 // Sink the idle patch just below the reference to avoid depth fighting.
 static constexpr float SqueezePatchInset = 0.01f;
 
+// The cage limits the reach of contact, including the free skin beside a band.
+// Where it cuts several surfaces, let each connected accessory pick the surface
+// closest to most of its vertices. Two bracelets in one shape can pick different arms.
+static std::vector<float> SqueezeInfluence(const AdaptiveShrinkwrap::Grid& grid,
+                                           const std::vector<Vector3>& body, const std::vector<Triangle>& bodyTris,
+                                           const std::vector<Vector3>& cover, const std::vector<Triangle>& coverTris,
+                                           const MeshDeform::ContactMorphOptions& options) {
+    std::vector<float> weights(body.size());
+    std::vector<bool> inside(body.size());
+    for (size_t i = 0; i < body.size(); i++) {
+        weights[i] = grid.Influence(body[i]);
+        inside[i] = weights[i] > 0;
+    }
+    int count = 0;
+    const auto parts = MeshAnalysis::ConnectedParts(body, bodyTris, options.weldDistance, &inside, &count);
+    if (count <= 1)
+        return weights;
+
+    int pieces = 0;
+    const auto accessory = MeshAnalysis::ConnectedParts(cover, coverTris, options.weldDistance, nullptr, &pieces);
+    const auto hits = MeshAnalysis::ClosestSurfacePoints(body, bodyTris, cover, std::max(options.contactDistance, options.tentDistance));
+    std::vector<std::map<int, int>> votes(pieces);
+    for (size_t i = 0; i < hits.size(); i++) {
+        if (hits[i].triangle < 0 || grid.Influence(cover[i]) <= 0)
+            continue;
+        const auto& t = bodyTris[hits[i].triangle];
+        for (auto v : {t.p1, t.p2, t.p3})
+            if (parts[v] >= 0)
+                ++votes[accessory[i]][parts[v]];
+    }
+    std::vector<bool> keep(count);
+    for (const auto& piece : votes) {
+        if (!piece.empty()) {
+            auto best = std::max_element(piece.begin(), piece.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+            keep[best->first] = true;
+        }
+    }
+    for (size_t i = 0; i < body.size(); i++)
+        if (parts[i] < 0 || !keep[parts[i]])
+            weights[i] = 0;
+    return weights;
+}
+
 OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
                                           const std::vector<NiShape*>& followers,
                                           const MeshDeform::ContactMorphOptions& options,
                                           float radius,
                                           UndoStateProject& state,
                                           SqueezeArea area,
-                                          SqueezePatch* skinPatch) {
+                                          SqueezePatch* skinPatch,
+                                          SqueezeLattice* lattice) {
     NiShape* body = project.GetBaseShape();
     state = {};
+    if (lattice)
+        lattice->grid.dimensions = {};
     if (skinPatch)
         *skinPatch = {};
     if (!body || covers.empty())
@@ -1208,6 +1254,43 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             return OpResult::Fail("Invalid triangles or more than 65535 vertices in the pressing shapes.");
     }
 
+    SqueezeLattice defaults;
+    auto& cage = lattice ? *lattice : defaults;
+    std::vector<float> influence;
+    if (area == SqueezeArea::Lattice) {
+        if (coverTris.empty() || !std::isfinite(cage.expansion) || cage.expansion < 0 || !std::isfinite(cage.falloff) || cage.falloff <= 0)
+            return OpResult::Fail("Select a pressing surface and a positive lattice falloff.");
+        for (const auto& t : bodyTris)
+            if (std::max({t.p1, t.p2, t.p3}) >= bodyVerts.size())
+                return OpResult::Fail("Invalid triangle in the reference.");
+        // Loose vertices must neither enlarge the cage nor vote for another limb.
+        std::vector<int> index(coverVerts.size(), -1);
+        std::vector<Vector3> surface;
+        for (auto& t : coverTris) {
+            for (auto* v : {&t.p1, &t.p2, &t.p3}) {
+                auto& mapped = index[*v];
+                if (mapped < 0) {
+                    mapped = static_cast<int>(surface.size());
+                    surface.push_back(coverVerts[*v]);
+                }
+                *v = static_cast<uint16_t>(mapped);
+            }
+        }
+        coverVerts.swap(surface);
+        auto grid = AdaptiveShrinkwrap::FitGrid(coverVerts);
+        grid.center += cage.offset;
+        grid.falloff = cage.falloff;
+        for (int k = 0; k < 3; k++) {
+            grid.dimensions[k] = (grid.dimensions[k] + 2 * cage.expansion) * cage.scale[k];
+            if (!std::isfinite(grid.center[k]) || !std::isfinite(grid.dimensions[k]) || grid.dimensions[k] <= 0 || !std::isfinite(cage.degrees[k]))
+                return OpResult::Fail("Invalid squeeze lattice size or placement.");
+            Vector3 angle;
+            angle[k] = cage.degrees[k] * .01745329252f;
+            grid.rotation = RotVecToMat(angle) * grid.rotation;
+        }
+        cage.grid = grid;
+        influence = SqueezeInfluence(grid, bodyVerts, bodyTris, coverVerts, coverTris, options);
+    }
     if (area == SqueezeArea::Breasts) {
         sourceDeltas = MeshDeform::BreastDeltas(restBody, bodyVerts, bodyTris, bones, coverVerts, coverTris, options);
         if (sourceDeltas.empty())
@@ -1217,6 +1300,17 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         auto morph = MeshDeform::MakeContactMorph(bodyVerts, bodyTris, coverVerts, coverTris, nullptr, options);
         if (!morph.covered)
             return OpResult::Fail("No contact found. Check the pressing shapes or increase the contact distance.");
+        if (area == SqueezeArea::Lattice) {
+            bool contact = false;
+            for (size_t i = 0; i < influence.size(); i++) {
+                if (influence[i] <= 0)
+                    morph.deltas[i] = {};
+                else if (morph.edgeDistance[i] >= 0)
+                    contact = true;
+            }
+            if (!contact)
+                return OpResult::Fail("No contact inside the lattice. Move or expand the cage.");
+        }
         sourceDeltas = std::move(morph.deltas);
     }
 
@@ -1251,6 +1345,10 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     for (size_t i = 0; i < limb.size(); i++)
         if (!limb[i])
             bodyDeltas[i] = {};
+
+    // Apply the soft edge once, after sampling, so smoothing cannot reach outside.
+    for (size_t i = 0; i < influence.size(); i++)
+        bodyDeltas[i] *= influence[i];
 
     const bool cuffs = area == SqueezeArea::Cuffs;
     std::vector<Vector3> patchDeltas;
@@ -1323,6 +1421,9 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         for (const Vector3& v : verts)
             points.push_back(transform.ApplyTransform(v));
         auto deltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, points, radius);
+        if (area == SqueezeArea::Lattice)
+            for (size_t i = 0; i < points.size(); i++)
+                deltas[i] *= cage.grid.Influence(points[i]);
         if (cuffs)
             MeshDeform::FitCuff(bodyVerts, bodyTris, patchDeltas, points, tris, deltas, radius);
         else if (area == SqueezeArea::Breasts)

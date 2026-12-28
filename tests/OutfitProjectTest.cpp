@@ -1089,6 +1089,99 @@ TEST_CASE("Breast squeeze requires reference weights and respects the edit mask"
     CHECK(state.usss.empty());
 }
 
+TEST_CASE("Squeeze lattice clips both the reference and followers after smoothing", "[OutfitProject][Squeeze][lattice]") {
+    ProjectFixture f(0.2f);
+    SqueezeLattice cage;
+    UndoStateProject state;
+    auto preview = [&]() {
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, {}, 2.5f, state, SqueezeArea::Lattice, nullptr, &cage);
+    };
+    cage.expansion = 0;
+    cage.falloff = 1;
+    cage.scale.x = 2.0f / 10.5f;
+    cage.scale.z = 100;
+    cage.offset.x = 1;
+    REQUIRE(preview().ok);
+    REQUIRE(state.usss.size() == 2);
+    CHECK(cage.grid.center.x == Catch::Approx(6));
+    CHECK(cage.grid.dimensions.x == Catch::Approx(2));
+    CHECK(state.usss[0].restDiffs.count(61)); // x=6
+    CHECK_FALSE(state.usss[0].restDiffs.count(58)); // x=3
+    CHECK_FALSE(state.usss[1].restDiffs.count(22));
+    CHECK(state.usss[1].restDiffs.count(24));
+
+    cage.degrees.z = 90;
+    REQUIRE(preview().ok);
+    CHECK(state.usss[0].restDiffs.count(58));
+    CHECK_FALSE(state.usss[0].restDiffs.count(28));
+    CHECK(state.usss[1].restDiffs.count(22));
+    cage.offset.x = 50;
+    CHECK_FALSE(preview().ok);
+    CHECK(state.usss.empty());
+    CHECK(cage.grid.center.x == Catch::Approx(55)); // Misplaced cage can still be drawn
+    cage.falloff = 0;
+    CHECK_FALSE(preview().ok);
+    CHECK(cage.grid.dimensions.x == 0);
+}
+
+TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge", "[OutfitProject][Squeeze][lattice]") {
+    ProjectFixture f;
+    auto* nif = f.project.GetWorkNif();
+    std::vector<Vector3> vertices;
+    std::vector<Triangle> triangles;
+    auto tube = [&](float center, float radius, int halfRows) {
+        for (int row = -halfRows; row <= halfRows; row++) {
+            const int start = static_cast<int>(vertices.size());
+            for (int i = 0; i < 32; i++) {
+                const float a = i * 6.2831853f / 32;
+                vertices.emplace_back(center + radius * std::cos(a), radius * std::sin(a), row * .5f);
+                if (row == -halfRows)
+                    continue;
+                int u = start + i, v = start + (i + 1) % 32;
+                triangles.emplace_back(u - 32, v - 32, u);
+                triangles.emplace_back(u, v - 32, v);
+            }
+        }
+    };
+    tube(0, 3, 12);
+    const auto second = vertices.size();
+    tube(6.4f, 3, 12); // The other limb is also within contact distance of the band.
+    auto* limbs = nif->CreateShapeFromData("Limbs", &vertices, &triangles, nullptr);
+    f.project.SetBaseShape(limbs, false);
+    vertices.clear();
+    triangles.clear();
+    tube(0, 3.15f, 2);
+    auto* band = nif->CreateShapeFromData("Band", &vertices, &triangles, nullptr);
+    f.host.BuildMeshes();
+
+    SqueezeLattice cage;
+    SqueezePatch patch;
+    UndoStateProject state;
+    MeshDeform::ContactMorphOptions options;
+    options.depth = .5f;
+    options.depthWidth = .6f;
+    auto preview = [&](SqueezePatch* plan) {
+        return f.ops.PrepareSqueeze({band}, {band}, options, 1.5f, state, SqueezeArea::Lattice, plan, &cage);
+    };
+    REQUIRE(preview(nullptr).ok);
+    REQUIRE(state.usss.size() == 2);
+    const auto& skin = state.usss.front().restDiffs;
+    CHECK(skin.at(12 * 32).x < 0);
+    CHECK(skin.at(17 * 32).x > 0);
+    CHECK(skin.at(7 * 32).x > 0);
+    for (const auto& diff : skin)
+        CHECK(static_cast<size_t>(diff.first) < second);
+    const auto outfit = state.usss.back().restDiffs;
+    REQUIRE(preview(&patch).ok);
+    REQUIRE(state.usss.size() == 2);
+    CHECK(state.usss.back().restDiffs == outfit);
+    CHECK(std::none_of(patch.keep.begin() + second, patch.keep.end(), [](bool keep) { return keep; }));
+    cage.expansion = 0;
+    cage.falloff = .75f;
+    REQUIRE(preview(nullptr).ok);
+    CHECK_FALSE(state.usss.front().restDiffs.count(17 * 32));
+}
+
 TEST_CASE("Squeeze pressure can come from the border or a painted area", "[OutfitProject][Squeeze]") {
     ProjectFixture f(0.2f);
     MeshDeform::ContactMorphOptions options;

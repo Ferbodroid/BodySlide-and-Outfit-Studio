@@ -69,7 +69,11 @@ struct Grid {
 	Matrix3 rotation;
 	Vector3 dimensions{2, 2, 2};
 	float falloff = 1;
+
+	// Full strength inside the cage. Fade smoothly outside its nearest face, edge or corner.
+	float Influence(const Vector3& point, Vector3* clampedLocal = nullptr) const;
 };
+Grid FitGrid(const Points& points);
 struct Diagnostics {
 	size_t collapsed = 0, inverted = 0, extreme = 0, nonfinite = 0;
 };

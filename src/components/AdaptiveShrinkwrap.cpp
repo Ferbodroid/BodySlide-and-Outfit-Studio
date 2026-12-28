@@ -275,6 +275,37 @@ Status Blend(Points& guide, const Points& goals, const std::vector<float>& weigh
 	return {};
 }
 
+Grid FitGrid(const Points& points) {
+	Grid grid;
+	if (points.empty())
+		return grid;
+	Vector3 low = points.front(), high = low;
+	for (const auto& p : points)
+		for (int k = 0; k < 3; k++) {
+			low[k] = std::min(low[k], p[k]);
+			high[k] = std::max(high[k], p[k]);
+		}
+	grid.center = (high + low) * .5f;
+	for (int k = 0; k < 3; k++)
+		grid.dimensions[k] = std::max(.01f, (high[k] - low[k]) * 1.05f);
+	return grid;
+}
+
+float Grid::Influence(const Vector3& point, Vector3* clampedLocal) const {
+	const auto p = rotation.Transpose() * (point - center);
+	if (!Finite(p))
+		return NAN;
+	const auto half = dimensions * .5f;
+	Vector3 boundary;
+	for (int i = 0; i < 3; ++i)
+		boundary[i] = std::clamp(p[i], -half[i], half[i]);
+	if (clampedLocal)
+		*clampedLocal = boundary;
+	const auto d = p - boundary;
+	const float t = d.IsZero() ? 0 : std::hypot(d.x, d.y, d.z) / falloff;
+	return t >= 1 ? 0 : (1 - t) * (1 - t) * (1 + 2 * t);
+}
+
 Status Lattice::ResetGrid(const Grid& g, const Points& rest) {
 	if (rest.size() > UINT32_MAX)
 		return {Error::Count};
@@ -312,23 +343,18 @@ Status Lattice::ResetGrid(const Grid& g, const Points& rest) {
 	next.cache.reserve(rest.size());
 	for (size_t vertex = 0; vertex < rest.size(); ++vertex) {
 		const auto& point = rest[vertex];
-		auto p = g.rotation.Transpose() * (point - g.center);
-		if (!Finite(p))
-			return {Error::Nonfinite, vertex};
 		Vector3 boundary, f;
+		const float influence = g.Influence(point, &boundary);
+		if (!std::isfinite(influence))
+			return {Error::Nonfinite, vertex};
+		if (influence == 0)
+			continue;
 		int cell[3];
 		for (int i = 0; i < 3; ++i) {
-			boundary[i] = std::clamp(p[i], -half[i], half[i]);
 			float t = std::clamp((boundary[i] / g.dimensions[i] + .5f) * cells[i], 0.f, cells[i]);
 			cell[i] = std::min(int(t), n[i] - 2);
 			f[i] = t - cell[i];
 		}
-		// Clamp the evaluation point to the box and fade by exterior Euclidean distance.
-		auto d = p - boundary;
-		float t = d.IsZero() ? 0 : std::hypot(d.x, d.y, d.z) / g.falloff;
-		if (t >= 1)
-			continue;
-		float influence = (1 - t) * (1 - t) * (1 + 2 * t);
 		Sample sample{uint32_t(next.Offset(cell[0], cell[1], cell[2])), uint32_t(vertex), {}};
 		for (int k = 0; k < 8; ++k)
 			sample.weights[k] = influence * ((k & 1) ? f.x : 1 - f.x) * ((k & 2) ? f.y : 1 - f.y) * ((k & 4) ? f.z : 1 - f.z);

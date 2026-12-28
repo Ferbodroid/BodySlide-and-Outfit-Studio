@@ -248,6 +248,27 @@ TEST_CASE("Thick strap comparison with one and two attached ends", "[shrinkwrap]
 	}
 }
 
+TEST_CASE("Squeeze uses the same rotated exterior falloff as a translated Shrinkwrap cage", "[shrinkwrap][lattice][Squeeze]") {
+	using namespace AdaptiveShrinkwrap;
+	auto g = FitGrid({{2, 3, 4}, {6, 5, 4}});
+	CHECK(g.center == Vector3(4, 4, 4));
+	g.rotation = RotVecToMat({0, 0, .7f});
+	g.falloff = 2;
+	Points points;
+	for (float d : {0.f, .5f, 1.f, 1.5f, 2.f, 3.f})
+		points.push_back(g.center + g.rotation * Vector3(g.dimensions.x * .5f + d, 0, 0));
+	Lattice cage;
+	REQUIRE(cage.ResetGrid(g, points));
+	const Vector3 move(1, 0, 0);
+	REQUIRE(cage.Edit({0, 1, 2, 3, 4, 5, 6, 7}, move));
+	Points result;
+	REQUIRE(cage.Evaluate(result));
+	for (size_t i = 0; i < points.size(); i++)
+		CHECK(std::abs(result[i].DistanceTo(points[i]) - g.Influence(points[i])) < 1e-5f);
+	CHECK(std::abs(g.Influence(points[2]) - .5f) < 1e-5f);
+	CHECK(g.Influence(points.back()) == 0.f);
+}
+
 TEST_CASE("Attachment and cage on the original thick strap", "[shrinkwrap][lattice]") {
 	using namespace AdaptiveShrinkwrap;
 	Surface garment{42, {{-6, -3, 0}, {6, -3, 0}, {6, 3, 0}, {-6, 3, 0}}, {{0, 1, 2}, {0, 2, 3}}};

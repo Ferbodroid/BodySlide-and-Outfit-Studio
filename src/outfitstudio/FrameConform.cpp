@@ -15,6 +15,7 @@ See the included LICENSE file
 #include "components/ClippingFixer.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
@@ -140,6 +141,25 @@ struct SqueezePreviewShape {
         mesh->QueueUpdate(Mesh::UpdateType::VertexColors);
     }
 };
+
+void DrawSqueezeLattice(GLSurface& view, Mesh& body, const AdaptiveShrinkwrap::Grid& grid) {
+    Mesh box;
+    box.nVerts = 8;
+    box.verts = std::make_unique<Vector3[]>(8);
+    std::vector<Edge> edges;
+    for (int i = 0; i < 8; i++) {
+        Vector3 p;
+        for (int axis = 0; axis < 3; axis++) {
+            const int bit = 1 << axis;
+            p[axis] = (i & bit ? .5f : -.5f) * grid.dimensions[axis];
+            if (!(i & bit))
+                edges.emplace_back(i, i | bit);
+        }
+        const auto vertex = grid.center + grid.rotation * p;
+        box.verts[i] = body.TransformPosMeshToModel(Mesh::TransformPosNifToMesh(vertex));
+    }
+    view.AddVisEdges(&box, edges, "SqueezeLattice", {.2f, .75f, 1.0f});
+}
 }
 
 void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
@@ -193,9 +213,11 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     area->Append(_("Unmasked area"));
     area->Append(_("Automatic cuffs"));
     area->Append(_("Automatic breasts"));
+    area->Append(_("Lattice"));
     area->SetSelection(0);
     area->SetToolTip(_("Automatic breasts uses breast bone weights to limit compression to the cups. "
                        "Automatic cuffs finds the top of sleeves and stockings using upper arm or thigh weights. "
+                       "Lattice fits a box around the pressing shapes and limits the spread of contact. "
                        "Open edges uses twice the depth falloff width. For manual control, mask everything except the pressing area."));
     fields->Add(area, 0, wxEXPAND);
     auto field = [&](const wxString& label, double value, double minimum) {
@@ -213,6 +235,37 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto* tent = field(_("Gap under fabric"), options.tentDistance, 0.0);
     auto* radius = field(_("Smoothing radius"), 2.5, 0.05);
     layout->Add(fields, 0, wxALL | wxEXPAND, 10);
+
+    SqueezeLattice cage;
+    auto* cageFields = new wxFlexGridSizer(2, 5, 10);
+    cageFields->AddGrowableCol(1);
+    std::vector<wxSpinCtrlDouble*> cageSpins;
+    auto cageRow = [&](const wxString& label, int count, double value, double low, double high, double step) {
+        cageFields->Add(new wxStaticText(&dlg, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL);
+        auto* row = new wxBoxSizer(wxHORIZONTAL);
+        for (int i = 0; i < count; i++) {
+            auto* spin = new wxSpinCtrlDouble(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition, dlg.FromDIP(wxSize(80, -1)),
+                                              wxSP_ARROW_KEYS, low, high, value, step);
+            spin->SetDigits(2);
+            row->Add(spin, 1, wxEXPAND);
+            cageSpins.push_back(spin);
+        }
+        cageFields->Add(row, 0, wxEXPAND);
+    };
+    cageRow(_("Lattice expansion"), 1, cage.expansion, 0, 100, .1);
+    cageRow(_("Exterior falloff"), 1, cage.falloff, .01, 100, .1);
+    cageRow(_("Offset XYZ"), 3, 0, -1000, 1000, .1);
+    cageRow(_("Degrees XYZ"), 3, 0, -360, 360, 1);
+    cageRow(_("Scale UVW"), 3, 1, .01, 10, .05);
+    auto* showCage = new wxCheckBox(&dlg, wxID_ANY, _("Show lattice"));
+    showCage->SetValue(true);
+    showCage->SetToolTip(_("Preview the full-strength box. Expansion adds space on each side before scaling. "
+                           "Outside the box, movement fades to zero over the exterior falloff distance."));
+    cageFields->Add(showCage);
+    layout->Add(cageFields, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
+    layout->Hide(cageFields);
+    auto useLattice = [&]() { return static_cast<SqueezeArea>(area->GetSelection()) == SqueezeArea::Lattice; };
+
     auto* patch = new wxCheckBox(&dlg, wxID_ANY, _("Generate skin patch"));
     patch->SetToolTip(_("Apply the bulge to a separate skin patch. Checked outfit shapes still move. Use a full body reference to locate cuffs."));
     layout->Add(patch, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
@@ -259,9 +312,13 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             if (follow->IsChecked(i))
                 followers.push_back(shapes[i]);
         }
+        std::array<float, 11> placement{};
+        if (useLattice())
+            for (size_t i = 0; i < placement.size(); i++)
+                placement[i] = static_cast<float>(cageSpins[i]->GetValue());
         return std::make_tuple(std::move(covers), std::move(followers), static_cast<SqueezeArea>(area->GetSelection()), patch->IsChecked(),
                                depth->GetValue(), width->GetValue(), bulge->GetValue(), bulgeWidth->GetValue(),
-                               contact->GetValue(), tent->GetValue(), radius->GetValue());
+                               contact->GetValue(), tent->GetValue(), radius->GetValue(), placement);
     };
     auto last = settings();
     std::optional<OpResult> prepared;
@@ -282,17 +339,25 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         }
         glView->gls.SetDisplaySettings(view);
     };
+    auto drawCage = [&]() {
+        glView->gls.DeleteOverlay("SqueezeLattice");
+        if (!useLattice() || !showCage->IsChecked() || cage.grid.dimensions.x <= 0)
+            return;
+        if (auto* mesh = glView->GetMesh(body->name.get()))
+            DrawSqueezeLattice(glView->gls, *mesh, cage.grid);
+    };
     auto restore = [&]() {
         timer.Stop();
-        if (shown.empty())
+        reset->Disable();
+        if (shown.empty() && !glView->gls.GetOverlay("SqueezeLattice"))
             return;
+        glView->gls.DeleteOverlay("SqueezeLattice");
         if (heatmap->IsChecked())
             setHeatmap(false);
         for (auto& [name, item] : shown)
             glView->UpdateMeshVertices(name, &item.original, false, true, false);
         shown.clear();
         glView->Render();
-        reset->Disable();
     };
 
     // The dialog is modal. The same solution can be shown again or committed until its inputs change.
@@ -304,7 +369,16 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             return false;
         if (!prepared || !unchanged) {
             last = std::move(next);
-            const auto& [covers, followers, mode, makePatch, d, w, b, bw, dist, gap, smoothing] = last;
+            const auto& [covers, followers, mode, makePatch, d, w, b, bw, dist, gap, smoothing, placement] = last;
+            if (mode == SqueezeArea::Lattice) {
+                cage.expansion = placement[0];
+                cage.falloff = placement[1];
+                for (int i = 0; i < 3; i++) {
+                    cage.offset[i] = placement[2 + i];
+                    cage.degrees[i] = placement[5 + i];
+                    cage.scale[i] = placement[8 + i];
+                }
+            }
             options.depth = static_cast<float>(d);
             options.depthWidth = static_cast<float>(w);
             options.bulge = static_cast<float>(b);
@@ -312,11 +386,16 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             options.contactDistance = static_cast<float>(dist);
             options.tentDistance = static_cast<float>(gap);
             ProjectOperations ops(*project, editor);
-            prepared = ops.PrepareSqueeze(covers, followers, options, static_cast<float>(smoothing), *state, mode, makePatch ? &plan : nullptr);
+            prepared = ops.PrepareSqueeze(covers, followers, options, static_cast<float>(smoothing), *state, mode, makePatch ? &plan : nullptr, &cage);
             updateNote();
         }
         if (!prepared->ok) {
             restore();
+            if (useLattice() && cage.grid.dimensions.x > 0) {
+                drawCage();
+                glView->Render();
+                reset->Enable();
+            }
             const wxString error = wxString::FromUTF8(prepared->error);
             if (autoUpdate) {
                 note->SetLabel(error);
@@ -355,6 +434,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         }
         if (heatmap->IsChecked())
             setHeatmap(true);
+        drawCage();
         glView->Render();
         reset->Enable();
     };
@@ -364,14 +444,29 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         if (automatic->IsChecked())
             timer.StartOnce(180);
     };
-    const auto spins = {depth, width, bulge, bulgeWidth, contact, tent, radius};
+    std::vector<wxSpinCtrlDouble*> spins{depth, width, bulge, bulgeWidth, contact, tent, radius};
+    spins.insert(spins.end(), cageSpins.begin(), cageSpins.end());
     for (auto* spin : spins) {
         spin->Bind(wxEVT_TEXT, changed);
         spin->Bind(wxEVT_SPINCTRLDOUBLE, changed);
     }
     press->Bind(wxEVT_CHECKLISTBOX, changed);
     follow->Bind(wxEVT_CHECKLISTBOX, changed);
-    area->Bind(wxEVT_CHOICE, changed);
+    area->Bind(wxEVT_CHOICE, [&](wxCommandEvent& event) {
+        if (showCage->IsShown() != useLattice()) {
+            restore();
+            layout->Show(cageFields, useLattice());
+            layout->SetSizeHints(&dlg);
+            dlg.Layout();
+        }
+        changed(event);
+    });
+    showCage->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
+        if (reset->IsEnabled()) {
+            drawCage();
+            glView->Render();
+        }
+    });
     patch->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent& event) {
         if (!automatic->IsChecked())
             restore();
@@ -383,6 +478,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         if (!automatic->IsChecked())
             return;
         for (auto* spin : spins) {
+            if (!spin->IsShown())
+                continue;
             double value;
             if (!spin->GetTextValue().ToDouble(&value) || !std::isfinite(value) || value < spin->GetMin() || value > spin->GetMax())
                 return;

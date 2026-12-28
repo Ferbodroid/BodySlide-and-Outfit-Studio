@@ -7,6 +7,7 @@ See the included LICENSE file
 
 #include "EditorState.h"
 #include "OutfitProject.h"
+#include "components/AdaptiveShrinkwrap.h"
 #include "components/MeshAnalysis.h"
 #include "components/MeshDeform.h"
 #include "components/MeshRefine.h"
@@ -62,7 +63,14 @@ struct OpResult {
 	}
 };
 
-enum class SqueezeArea { Surface, OpenEdges, Unmasked, Cuffs, Breasts };
+enum class SqueezeArea { Surface, OpenEdges, Unmasked, Cuffs, Breasts, Lattice };
+
+struct SqueezeLattice {
+    float expansion = 1.5f, falloff = 2.0f;
+    nifly::Vector3 offset, degrees, scale{1, 1, 1};
+    // Fitted cage in reference NIF coordinates, also used by the preview.
+    AdaptiveShrinkwrap::Grid grid;
+};
 
 struct SqueezePatch {
     std::vector<bool> keep;
@@ -391,7 +399,8 @@ public:
                             float radius,
                             UndoStateProject& state,
                             SqueezeArea area = SqueezeArea::Surface,
-                            SqueezePatch* skinPatch = nullptr);
+                            SqueezePatch* skinPatch = nullptr,
+                            SqueezeLattice* lattice = nullptr);
 
     // Create a slider on the skin patch and its followers, leaving the reference untouched.
     OpResult CreateSqueezePatch(UndoStateProject& state, const SqueezePatch& plan, const std::string& sliderName, const std::vector<nifly::NiShape*>& covers);

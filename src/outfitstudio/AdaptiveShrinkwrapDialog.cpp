@@ -373,12 +373,7 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent,
 	for (int i = 0; i < mesh.nVerts; ++i)
 		if (mesh.mask && mesh.mask[i] > 0)
 			masked.push_back(i);
-	Vector3 low = original.vertices.front(), high = low;
-	for (auto p : original.vertices)
-		for (int k = 0; k < 3; k++) {
-			low[k] = std::min(low[k], p[k]);
-			high[k] = std::max(high[k], p[k]);
-		}
+	const auto fittedGrid = FitGrid(original.vertices);
 	useMask = Check(_("Respect vertex mask"), true);
 	useMask->SetToolTip(_("Protect masked vertices during lattice and attachment edits."));
 	includeAttachments = Check(_("Use attachments"), true);
@@ -431,9 +426,9 @@ ShrinkwrapDialog::ShrinkwrapDialog(wxWindow* parent,
 	auto counts = Row(_("Count UVW"));
 	int longest = 0, shortest = 0;
 	for (int k = 0; k < 3; k++) {
-		center[k] = Number(position, (high[k] + low[k]) * .5, -100000, 100000);
+		center[k] = Number(position, fittedGrid.center[k], -100000, 100000);
 		angles[k] = Number(rotation, 0, -360, 360, 1);
-		size[k] = Number(dimensions, std::max(.01f, (high[k] - low[k]) * 1.05f), .0001, 100000);
+		size[k] = Number(dimensions, fittedGrid.dimensions[k], .0001, 100000);
 		resolution[k] = Number(counts, 3, 2, 16, 1);
 		if (size[k]->GetValue() > size[longest]->GetValue())
 			longest = k;
