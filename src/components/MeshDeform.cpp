@@ -15,6 +15,7 @@ See the included LICENSE file
 #include <cfloat>
 #include <cmath>
 #include <functional>
+#include <initializer_list>
 #include <queue>
 #include <unordered_map>
 
@@ -889,6 +890,98 @@ std::vector<Vector3> FollowDeltas(const std::vector<Vector3>& bodyVerts,
 
 	RestoreClearance(bodyVerts, bodyTris, bodyDeltas, points, deltas, radius, false);
 	return deltas;
+}
+
+void FitCuff(const std::vector<Vector3>& body,
+             const std::vector<Triangle>& bodyTris,
+             const std::vector<Vector3>& bulge,
+             const std::vector<Vector3>& points,
+             const std::vector<Triangle>& tris,
+             std::vector<Vector3>& deltas,
+             float radius) {
+    if (points.size() != deltas.size() || points.size() > UINT16_MAX || radius <= 0.0f)
+        return;
+
+    // A coarse sleeve may cross the limb between vertices. Sample its moving
+    // edges and faces too, sharing each correction among the moving corners.
+    struct Sample {
+        std::array<uint16_t, 3> corners{};
+        int moving = 0;
+        int count = 0;
+    };
+    std::vector<Sample> samples;
+    std::vector<Vector3> positions;
+    auto sample = [&](std::initializer_list<uint16_t> indices) {
+        Sample s;
+        Vector3 p;
+        for (auto v : indices) {
+            p += points[v];
+            if (!deltas[v].IsZero(true))
+                s.corners[s.moving++] = v;
+        }
+        if (!s.moving)
+            return;
+        s.count = static_cast<int>(indices.size());
+        samples.push_back(s);
+        positions.push_back(p / static_cast<float>(s.count));
+    };
+    for (size_t i = 0; i < points.size(); i++)
+        sample({static_cast<uint16_t>(i)});
+    for (const auto& t : tris) {
+        if (!ValidTriangle(t, points.size()))
+            return;
+        sample({t.p1, t.p2, t.p3});
+        sample({t.p1, t.p2});
+        sample({t.p2, t.p3});
+        sample({t.p3, t.p1});
+    }
+    if (samples.empty())
+        return;
+
+    PointGrid grid(points, radius);
+    auto fit = [&](const std::vector<Vector3>& surface) {
+        std::vector<Vector3> motion(samples.size());
+        for (size_t i = 0; i < samples.size(); i++) {
+            const auto& s = samples[i];
+            for (int j = 0; j < s.moving; j++)
+                motion[i] += deltas[s.corners[j]];
+            motion[i] /= static_cast<float>(s.count);
+        }
+        auto fitted = motion;
+        RestoreClearance(body, bodyTris, surface, positions, fitted, radius, true);
+        if (fitted == motion)
+            return;
+
+        std::vector<Vector3> push(points.size());
+        for (size_t i = 0; i < samples.size(); i++) {
+            const auto& s = samples[i];
+            const Vector3 correction = (fitted[i] - motion[i]) * (static_cast<float>(s.count) / s.moving);
+            for (int j = 0; j < s.moving; j++) {
+                auto& best = push[s.corners[j]];
+                if (correction.length2() > best.length2())
+                    best = correction;
+            }
+        }
+
+        // Carry the strongest correction across nearby layers with a linear
+        // falloff. Summing corrections would overinflate densely meshed hems.
+        for (size_t i = 0; i < points.size(); i++) {
+            if (deltas[i].IsZero(true))
+                continue;
+            Vector3 best = push[i];
+            grid.ForEachWithin(points[i], radius, [&](int j, float distance) {
+                const auto candidate = push[j] * (1.0f - distance / radius);
+                if (candidate.length2() > best.length2())
+                    best = candidate;
+            });
+            // Leave some margin for curvature between samples.
+            deltas[i] += best * 1.1f;
+        }
+    };
+    fit(bulge);
+    // Corrections along the sloped bulge can still leave a long edge
+    // inside the original limb, which remains present under the patch.
+    fit(std::vector<Vector3>(body.size()));
 }
 
 void RestoreClearance(const std::vector<Vector3>& bodyVerts,

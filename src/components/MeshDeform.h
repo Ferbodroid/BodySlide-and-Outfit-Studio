@@ -101,6 +101,16 @@ std::vector<nifly::Vector3> SampleContactDeltas(const std::vector<nifly::Vector3
                                                const std::vector<nifly::Vector3>& points,
                                                float radius);
 
+// Fit a sleeve or stocking over the unsqueezed limb and its visible bulge.
+// Use the same clearance when the skin is exported separately.
+void FitCuff(const std::vector<nifly::Vector3>& body,
+             const std::vector<nifly::Triangle>& bodyTris,
+             const std::vector<nifly::Vector3>& bulge,
+             const std::vector<nifly::Vector3>& points,
+             const std::vector<nifly::Triangle>& tris,
+             std::vector<nifly::Vector3>& deltas,
+             float radius);
+
 // Push moving followers back to their original gap, or just prevent deeper
 // penetration when preserving all positive gaps would distort a fitted garment.
 void RestoreClearance(const std::vector<nifly::Vector3>& bodyVerts,

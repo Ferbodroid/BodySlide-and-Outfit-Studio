@@ -163,7 +163,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto* radius = field(_("Smoothing radius"), 2.5, 0.05);
     layout->Add(fields, 0, wxALL | wxEXPAND, 10);
     auto* patch = new wxCheckBox(&dlg, wxID_ANY, _("Generate skin patch"));
-    patch->SetToolTip(_("Create a separate copy of the skin around the bulge. Only the copy moves. Use a full body reference to locate cuffs."));
+    patch->SetToolTip(_("Apply the bulge to a separate skin patch. Checked outfit shapes still move. Use a full body reference to locate cuffs."));
     layout->Add(patch, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
     auto* note = new wxStaticText(&dlg, wxID_ANY, _("Uses the current slider values and masks.\nSave the reference with the outfit to include the effect."));
     layout->Add(note, 0, wxLEFT | wxRIGHT, 10);
@@ -195,8 +195,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     const wxString originalNote = note->GetLabel();
     patch->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
         restore();
-        follow->Enable(!patch->IsChecked());
-        note->SetLabel(patch->IsChecked() ? _("Only the new skin patch will move.\nSave the accessory without the full reference.") : originalNote);
+        note->SetLabel(patch->IsChecked() ? _("The original reference stays unchanged.\nSave the accessory without the full reference.") : originalNote);
         dlg.GetSizer()->Fit(&dlg);
     });
     auto state = std::make_unique<UndoStateProject>();

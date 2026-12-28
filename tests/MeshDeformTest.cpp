@@ -135,6 +135,30 @@ TEST_CASE("Breast followers correct crossings without restoring every positive g
     CHECK(deltas[2].z == Catch::Approx(0.5f).margin(0.002f));
 }
 
+TEST_CASE("Cuffs clear the skin between moving corners", "[MeshDeform][Squeeze]") {
+    std::vector<Vector3> body;
+    std::vector<Triangle> tris;
+    MakeSphere(10.0f, 20, 32, body, tris);
+    const std::vector<Vector3> bulge(body.size());
+    const std::vector<Vector3> sleeve{{-2, 0, 10.3f}, {2, 0, 10.3f}, {0, 3, 10.3f}};
+    const std::vector<Triangle> face{{0, 1, 2}};
+    // Both endpoints would clear the sphere while their midpoint cuts into it.
+    std::vector<Vector3> move{{0, 0, -0.4f}, {0, 0, -0.4f}, {}};
+    CHECK((sleeve[0] + move[0]).length() > 10.0f);
+    MeshDeform::FitCuff(body, tris, bulge, sleeve, face, move, 2.5f);
+    const auto middle = (sleeve[0] + move[0] + sleeve[1] + move[1]) * 0.5f;
+    CHECK(middle.z >= 10.0f);
+    CHECK(middle.z < 10.3f);
+    CHECK(move[2].IsZero(true));
+
+    // One moving endpoint has to carry the full correction on a fixed edge.
+    move = {{0, 0, -0.7f}, {}, {}};
+    MeshDeform::FitCuff(body, tris, bulge, sleeve, face, move, 2.5f);
+    CHECK((sleeve[0] + move[0] + sleeve[1]).z >= 20.0f);
+    CHECK(move[1].IsZero(true));
+    CHECK(move[2].IsZero(true));
+}
+
 TEST_CASE("Automatic cuffs use the weighted limb axis and the active surface", "[MeshDeform][Squeeze]") {
     // A limb along X, with its lower end toward negative X. The names describe
     // the rig only. The detector gets no garment name or reference vertex IDs.

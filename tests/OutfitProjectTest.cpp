@@ -938,12 +938,30 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     UndoStateProject state;
     MeshDeform::ContactMorphOptions options;
     options.bulgeWidth = 0.7f;
+    // The patch changes the destination of the skin edit only. Check the
+    // same partially masked follower in preview, on the slider and on disk.
+    auto* mesh = f.host.GetShapeMesh("Skirt");
+    REQUIRE(mesh);
+    std::vector<float> mask(mesh->nVerts);
+    mask[0] = 1.0f;
+    mask[1] = 0.5f;
+    REQUIRE(MaskOps::SetMask(*mesh, mask));
+    UndoStateProject ordinary;
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 1.0f, ordinary).ok);
+    REQUIRE(ordinary.usss.size() == 2);
+    const auto& expected = ordinary.usss[1].restDiffs;
+    REQUIRE_FALSE(expected.empty());
+    CHECK_FALSE(expected.count(0));
+
     SqueezePatch plan;
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {}, options, 1.0f, state, SqueezeArea::Surface, &plan).ok);
+    REQUIRE(state.usss.size() == 1);
     auto prepare = [&]() {
-        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 1.0f, state, SqueezeArea::Surface, &plan);
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt, f.skirt}, options, 1.0f, state, SqueezeArea::Surface, &plan);
     };
     REQUIRE(prepare().ok);
-    REQUIRE(state.usss.size() == 1);
+    REQUIRE(state.usss.size() == 2);
+    CHECK(state.usss[1].restDiffs == expected);
     REQUIRE(nif->GetShapes().size() == 2);
     CHECK_FALSE(f.ops.CreateSqueezePatch(state, plan, "Grow", {f.skirt}).ok);
     REQUIRE_FALSE(plan.refine);
@@ -955,7 +973,11 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
         CHECK(*nif->GetVertsForShape(f.body) == body);
         CHECK(*nif->GetVertsForShape(f.skirt) == garment);
         CHECK_FALSE(f.project.GetDiffSet(f.project.activeSet["Press"], f.body));
-        CHECK_FALSE(f.project.GetDiffSet(f.project.activeSet["Press"], f.skirt));
+        auto* follower = f.project.GetDiffSet(f.project.activeSet["Press"], f.skirt);
+        REQUIRE(follower);
+        REQUIRE(follower->size() == expected.size());
+        for (const auto& [i, delta] : expected)
+            CHECK(follower->at(i).DistanceTo(delta) < 1e-6f);
         auto patch = nif->FindBlockByName<NiShape>("Press Skin");
         REQUIRE(patch);
         if (plan.refine)
@@ -997,6 +1019,9 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     f.ops.ApplySqueezePatch(state, true);
     CHECK_FALSE(f.project.ValidSlider("Press"));
     CHECK_FALSE(f.project.IsValidShape("Press Skin"));
+    std::vector<Vector3> restored;
+    f.project.GetMorphedVerts(f.skirt, restored);
+    CHECK(restored == garment);
     f.ops.ApplySqueezePatch(state, false);
     check();
 
@@ -1011,6 +1036,13 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     auto* patch = loaded.GetWorkNif()->FindBlockByName<NiShape>("Press Skin");
     REQUIRE(patch);
     CHECK_FALSE(loaded.IsValidShape("Body"));
+    auto* skirt = loaded.GetWorkNif()->FindBlockByName<NiShape>("Skirt");
+    REQUIRE(skirt);
+    auto* savedFollower = loaded.GetDiffSet(loaded.activeSet["Press"], skirt);
+    REQUIRE(savedFollower);
+    REQUIRE(savedFollower->size() == expected.size());
+    for (const auto& [i, delta] : expected)
+        CHECK(savedFollower->at(i).DistanceTo(delta) < 1e-6f);
     std::vector<int> parts;
     REQUIRE(loaded.GetWorkNif()->GetShapePartitions(patch, slot, parts));
     REQUIRE(slot.size() == 1);

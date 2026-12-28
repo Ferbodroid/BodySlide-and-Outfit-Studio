@@ -393,7 +393,7 @@ public:
                             SqueezeArea area = SqueezeArea::Surface,
                             SqueezePatch* skinPatch = nullptr);
 
-    // Turn the outward preview into a separate outfit shape and a slider on that shape only.
+    // Create a slider on the skin patch and its followers, leaving the reference untouched.
     OpResult CreateSqueezePatch(UndoStateProject& state, const SqueezePatch& plan, const std::string& sliderName, const std::vector<nifly::NiShape*>& covers);
     void ApplySqueezePatch(UndoStateProject& state, bool undo);
 

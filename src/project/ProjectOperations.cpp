@@ -1245,32 +1245,28 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         return OpResult{};
     };
 
-    // A separate piece of skin can only show the bulge. Inward motion would
-    // disappear inside the unchanged reference and pull the bulge down with it.
-    std::vector<Vector3> normals;
-    std::vector<bool> underCuff;
-    if (skinPatch) {
-        underCuff.resize(bodyVerts.size());
-        normals = ClippingFixer::OutwardVertexNormals(bodyVerts, bodyTris);
-        for (size_t i = 0; i < bodyVerts.size(); i++)
-            if (sourceDeltas[i].dot(normals[i]) <= 0) {
-                underCuff[i] = !limb.empty() && !sourceDeltas[i].IsZero(true);
-                sourceDeltas[i] = {};
-            }
-    }
-
+    // Always sample the same signed pressure for the outfit and reference.
+    // Over an unchanged limb only the outward part of the skin is visible.
     auto bodyDeltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, bodyVerts, radius);
-    // The spatial averaging kernel can reach across the gap to the torso.
     for (size_t i = 0; i < limb.size(); i++)
         if (!limb[i])
             bodyDeltas[i] = {};
-    if (skinPatch) {
+
+    const bool cuffs = area == SqueezeArea::Cuffs;
+    std::vector<Vector3> patchDeltas;
+    std::vector<bool> underCuff;
+    if (skinPatch || (cuffs && !followers.empty())) {
+        const auto normals = ClippingFixer::OutwardVertexNormals(bodyVerts, bodyTris);
         const auto boundary = MeshAnalysis::NearOpenEdges(bodyVerts, bodyTris, 0, options.weldDistance);
-        for (size_t i = 0; i < bodyVerts.size(); i++)
-            if (boundary[i] || bodyDeltas[i].dot(normals[i]) <= SqueezePatchInset)
-                bodyDeltas[i] = {};
+        patchDeltas = bodyDeltas;
+        underCuff.resize(bodyVerts.size());
+        for (size_t i = 0; i < bodyVerts.size(); i++) {
+            underCuff[i] = cuffs && sourceDeltas[i].dot(normals[i]) < 0;
+            if (boundary[i] || patchDeltas[i].dot(normals[i]) <= SqueezePatchInset)
+                patchDeltas[i] = {};
+        }
     }
-    OpResult result = addShape(body, bodyVerts, bodyTris, bodyDeltas);
+    OpResult result = addShape(body, bodyVerts, bodyTris, skinPatch ? patchDeltas : bodyDeltas);
     if (!result.ok)
         return result;
     if (skinPatch) {
@@ -1295,16 +1291,18 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         }
         skinPatch->keep = std::move(keep);
         skinPatch->refine = !limb.empty();
-        state = std::move(edit);
-        return {};
     }
     if (edit.usss.empty())
         return OpResult::Fail("No reference vertices moved. Check the mask and depth.");
 
     // Mask the source of the motion for followers too, without attenuating a soft mask twice on the body.
     const auto weights = MaskOps::FixWeights(GetMesh(body->name.get()));
-    for (size_t i = 0; i < weights.size(); i++)
+    auto& other = skinPatch ? bodyDeltas : patchDeltas;
+    for (size_t i = 0; i < weights.size(); i++) {
         sourceDeltas[i] *= weights[i];
+        if (!other.empty())
+            other[i] *= weights[i];
+    }
 
     std::unordered_set<NiShape*> seen;
     for (NiShape* shape : followers) {
@@ -1325,7 +1323,9 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         for (const Vector3& v : verts)
             points.push_back(transform.ApplyTransform(v));
         auto deltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, points, radius);
-        if (area == SqueezeArea::Breasts)
+        if (cuffs)
+            MeshDeform::FitCuff(bodyVerts, bodyTris, patchDeltas, points, tris, deltas, radius);
+        else if (area == SqueezeArea::Breasts)
             MeshDeform::RestoreClearance(bodyVerts, bodyTris, bodyDeltas, points, deltas, radius, true);
         for (Vector3& delta : deltas)
             delta = inverse.ApplyTransformToDiff(delta);
@@ -1402,7 +1402,7 @@ static void RefineSqueezePatch(OutfitProject& project, NiShape* patch, const std
 
 OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const SqueezePatch& plan, const std::string& sliderName, const std::vector<NiShape*>& covers) {
     NiShape* body = project.GetBaseShape();
-    if (!body || state.usss.size() != 1 || state.usss.front().shapeName != body->name.get() || covers.empty())
+    if (!body || state.usss.empty() || state.usss.front().shapeName != body->name.get() || covers.empty())
         return OpResult::Fail("Prepare a skin patch on the current reference first.");
 
     auto* nif = project.GetWorkNif();
@@ -1479,9 +1479,12 @@ OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const Sq
         nif->SetShapePartitions(patch, slot, std::vector<int>(patch->GetNumTriangles(), 0));
     project.SetTextures(patch);
 
-    state.usss.clear();
+    // The first entry previews the skin on the reference. Only the remaining
+    // entries belong to existing shapes and must be replayed on redo.
+    state.usss.erase(state.usss.begin());
     state.sliderName = sliderName;
     state.undoType = UndoType::SqueezePatch;
+    ApplyShapeEdits(state, false);
     project.CaptureShapeDeleteState(patch, state.deletedShapes.emplace_back());
     return {};
 }
@@ -1506,6 +1509,7 @@ void ProjectOperations::ApplySqueezePatch(UndoStateProject& state, bool undo) {
         if (auto* patch = project.RestoreDeletedShape(backup)) {
             project.activeSet.CreateSlider(state.sliderName);
             project.EnsureSliderDataLocal(state.sliderName, patch);
+            ApplyShapeEdits(state, false);
             project.SliderValue(state.sliderName) = 1.0f;
         }
     }
