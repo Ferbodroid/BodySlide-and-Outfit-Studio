@@ -807,7 +807,9 @@ std::vector<Vector3> SampleContactDeltas(const std::vector<Vector3>& bodyVerts,
                                          const std::vector<Triangle>& bodyTris,
                                          const std::vector<Vector3>& deltas,
                                          const std::vector<Vector3>& points,
-                                         float radius) {
+                                         float radius,
+                                         const std::vector<BulgeSample>& bulge) {
+    const bool adjust = !bulge.empty() && bulge.size() == bodyVerts.size();
     std::vector<Vector3> result(points.size());
     if (bodyVerts.size() != deltas.size() || radius <= 0.0f)
         return result;
@@ -820,6 +822,8 @@ std::vector<Vector3> SampleContactDeltas(const std::vector<Vector3>& bodyVerts,
         Vector3 sum;
         float weight = 0.0f;
         float closest = radius;
+        Vector3 normal;
+        float outward = 0, scaled = 0;
         grid.ForEachWithin(points[i], radius, [&](int j, float distance) {
             // Compact Wendland C2 kernel
             const float s = 1.0f - distance / radius;
@@ -828,9 +832,18 @@ std::vector<Vector3> SampleContactDeltas(const std::vector<Vector3>& bodyVerts,
                 sum += deltas[j] * w;
                 weight += w;
                 closest = std::min(closest, distance);
+                if (adjust) {
+                    normal += bulge[j].normal * w;
+                    const float contribution = std::max(0.0f, deltas[j].dot(bulge[j].normal)) * w;
+                    outward += contribution;
+                    scaled += contribution * bulge[j].scale;
+                }
             }
         });
         if (weight > 0.0f) {
+            // Scale after smoothing. A nearby bulge must not change the depth of the groove.
+            if (outward > 0 && sum.dot(normal) > 0)
+                sum *= scaled / outward;
             // Fade out at the limit of support, even when only one sample remains.
             const float f = std::min(1.0f, 4.0f * (1.0f - closest / radius));
             result[i] = (sum / weight) * (f * f * (3.0f - 2.0f * f));
@@ -913,8 +926,10 @@ std::vector<Vector3> PatchLift(const std::vector<Vector3>& body,
     for (int i : active) {
         normals[i].Normalize();
         const float inward = -deltas[i].dot(normals[i]);
-        if (inward > 1e-5f && inward + clearance > 0) {
-            depth[i] = inward + clearance;
+        // The incoming depth already includes lattice falloff. Fade the extra clearance too.
+        const float required = inward + clearance * support[i];
+        if (inward > 1e-5f && required > 0) {
+            depth[i] = required;
             seeds.push_back(i);
         }
     }
@@ -1026,49 +1041,41 @@ void FitCuff(const std::vector<Vector3>& body,
         return;
 
     PointGrid grid(points, radius);
-    auto fit = [&](const std::vector<Vector3>& surface) {
-        std::vector<Vector3> motion(samples.size());
-        for (size_t i = 0; i < samples.size(); i++) {
-            const auto& s = samples[i];
-            for (int j = 0; j < s.moving; j++)
-                motion[i] += deltas[s.corners[j]];
-            motion[i] /= static_cast<float>(s.count);
+    std::vector<Vector3> motion(samples.size());
+    for (size_t i = 0; i < samples.size(); i++) {
+        const auto& s = samples[i];
+        for (int j = 0; j < s.moving; j++)
+            motion[i] += deltas[s.corners[j]];
+        motion[i] /= static_cast<float>(s.count);
+    }
+    auto fitted = motion;
+    RestoreClearance(body, bodyTris, bulge, positions, fitted, radius, true);
+    if (fitted == motion)
+        return;
+    std::vector<Vector3> push(points.size());
+    for (size_t i = 0; i < samples.size(); i++) {
+        const auto& s = samples[i];
+        const Vector3 correction = (fitted[i] - motion[i]) * (static_cast<float>(s.count) / s.moving);
+        for (int j = 0; j < s.moving; j++) {
+            auto& best = push[s.corners[j]];
+            if (correction.length2() > best.length2())
+                best = correction;
         }
-        auto fitted = motion;
-        RestoreClearance(body, bodyTris, surface, positions, fitted, radius, true);
-        if (fitted == motion)
-            return;
-
-        std::vector<Vector3> push(points.size());
-        for (size_t i = 0; i < samples.size(); i++) {
-            const auto& s = samples[i];
-            const Vector3 correction = (fitted[i] - motion[i]) * (static_cast<float>(s.count) / s.moving);
-            for (int j = 0; j < s.moving; j++) {
-                auto& best = push[s.corners[j]];
-                if (correction.length2() > best.length2())
-                    best = correction;
-            }
-        }
-
-        // Carry the strongest correction across nearby layers with a linear
-        // falloff. Summing corrections would overinflate densely meshed hems.
-        for (size_t i = 0; i < points.size(); i++) {
-            if (deltas[i].IsZero(true))
-                continue;
-            Vector3 best = push[i];
-            grid.ForEachWithin(points[i], radius, [&](int j, float distance) {
-                const auto candidate = push[j] * (1.0f - distance / radius);
-                if (candidate.length2() > best.length2())
-                    best = candidate;
-            });
-            // Leave some margin for curvature between samples.
-            deltas[i] += best * 1.1f;
-        }
-    };
-    fit(bulge);
-    // Corrections along the sloped bulge can still leave a long edge
-    // inside the original limb, which remains present under the patch.
-    fit(std::vector<Vector3>(body.size()));
+    }
+    // Carry the strongest correction across nearby layers with a linear
+    // falloff. Summing corrections would overinflate densely meshed hems.
+    for (size_t i = 0; i < points.size(); i++) {
+        if (deltas[i].IsZero(true))
+            continue;
+        Vector3 best = push[i];
+        grid.ForEachWithin(points[i], radius, [&](int j, float distance) {
+            const auto candidate = push[j] * (1.0f - distance / radius);
+            if (candidate.length2() > best.length2())
+                best = candidate;
+        });
+        // Leave some margin for curvature between samples.
+        deltas[i] += best * 1.1f;
+    }
 }
 
 void RestoreClearance(const std::vector<Vector3>& bodyVerts,

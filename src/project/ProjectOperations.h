@@ -86,7 +86,6 @@ struct SqueezeLattice {
 
 struct SqueezePatch {
     std::vector<bool> keep;
-    bool smoothOriginals = false; // Cuffs also round the original vertices of the bulge.
     // Corrections to the linearly interpolated squeeze, indexed by original body edges.
     std::unordered_map<nifly::Edge, nifly::Vector3> detail;
     // Optional reference movement, kept separate from the patch preview.

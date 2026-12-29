@@ -1161,6 +1161,41 @@ static std::vector<Vector3> PatchNormals(const std::vector<Vector3>& verts, cons
     return normals;
 }
 
+// Classify outward samples by the nearby fabric, so tilted bands and separate
+// accessories need no common center. A cuff has just one exposed rim.
+static std::vector<MeshDeform::BulgeSample> SqueezeBulges(const std::vector<Vector3>& body, const std::vector<Vector3>& normals,
+                                                         const std::vector<Vector3>& source, const std::vector<Vector3>& cover,
+                                                         const std::vector<Triangle>& tris, const Vector3& up,
+                                                         const MeshDeform::ContactMorphOptions& options) {
+    std::vector<MeshDeform::BulgeSample> bulge(body.size());
+    std::vector<Vector3> points;
+    std::vector<size_t> indices;
+    for (size_t i = 0; i < body.size(); ++i) {
+        bulge[i].normal = normals[i];
+        if (source[i].dot(normals[i]) <= 0)
+            continue;
+        if (tris.empty() || options.upperBulge == options.lowerBulge)
+            bulge[i].scale = options.upperBulge;
+        else {
+            points.push_back(body[i]);
+            indices.push_back(i);
+        }
+    }
+    const auto hits = MeshAnalysis::ClosestSurfacePoints(cover, tris, points, std::sqrt(FLT_MAX));
+    for (size_t j = 0; j < hits.size(); ++j) {
+        const auto& h = hits[j];
+        if (h.triangle < 0)
+            continue;
+        const auto& t = tris[h.triangle];
+        const auto rim = cover[t.p1] * h.u + cover[t.p2] * h.v + cover[t.p3] * h.w;
+        // Blend at a vertical edge where neither side is clearly above the other.
+        const float height = up.dot(points[j] - rim);
+        const float upper = std::clamp(.5f + 2 * height / std::max(h.distance, 1e-4f), 0.f, 1.f);
+        bulge[indices[j]].scale = upper * options.upperBulge + (1 - upper) * options.lowerBulge;
+    }
+    return bulge;
+}
+
 static Edge PatchEdge(uint16_t a, uint16_t b) {
     return a < b ? Edge(a, b) : Edge(b, a);
 }
@@ -1170,7 +1205,8 @@ static Edge PatchEdge(uint16_t a, uint16_t b) {
 static std::vector<float> PatchDetails(SqueezePatch& patch, const std::vector<Vector3>& body, const std::vector<Triangle>& tris,
                                        const std::vector<Vector3>& normals, const std::vector<Vector3>& source,
                                        const std::vector<Vector3>& sampled, const std::vector<Vector3>& movement,
-                                       const std::vector<float>& response, float radius, const MeshDeform::ContactMorphOptions& options) {
+                                       const std::vector<float>& response, const std::vector<MeshDeform::BulgeSample>& bulge,
+                                       float radius, const MeshDeform::ContactMorphOptions& options) {
     std::vector<Edge> edges;
     std::vector<Vector3> points;
     for (const auto& t : tris) {
@@ -1188,7 +1224,7 @@ static std::vector<float> PatchDetails(SqueezePatch& patch, const std::vector<Ve
         }
     }
 
-    const auto mid = MeshDeform::SampleContactDeltas(body, tris, source, points, radius);
+    const auto mid = MeshDeform::SampleContactDeltas(body, tris, source, points, radius, bulge);
     std::vector<float> recess(body.size());
     for (size_t i = 0; i < edges.size(); ++i) {
         const auto a = edges[i].p1, b = edges[i].p2;
@@ -1198,7 +1234,7 @@ static std::vector<float> PatchDetails(SqueezePatch& patch, const std::vector<Ve
         Vector3 normal = normals[a] + normals[b];
         normal.Normalize();
         const float base = (movement[a] + movement[b]).dot(normal) * .5f;
-        if (options.compensatePatch || (!options.affectBody && base >= 0)) {
+        if (options.compensatePatch || base >= 0) {
             const float limit = options.compensatePatch ? 2 * SqueezePatchInset + options.extraLift : 0;
             detail += normal * std::max(0.0f, std::min(base, limit) - base - detail.dot(normal));
         }
@@ -1434,8 +1470,20 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         return OpResult{};
     };
 
+    const bool cuffs = area == SqueezeArea::Cuffs;
+    const bool adjust = options.upperBulge != 1 || (!cuffs && options.lowerBulge != 1);
+    std::vector<Vector3> normals;
+    if (skinPatch || adjust)
+        normals = PatchNormals(bodyVerts, bodyTris);
+    std::vector<MeshDeform::BulgeSample> bulge;
+    if (adjust) {
+        if (!std::isfinite(options.upperBulge) || !std::isfinite(options.lowerBulge) || options.upperBulge < 0 || options.lowerBulge < 0)
+            return OpResult::Fail("Invalid bulge multiplier.");
+        const Vector3 up = bodyToGlobal.rotation[2] * (bodyToGlobal.scale < 0 ? -1.f : 1.f);
+        bulge = SqueezeBulges(bodyVerts, normals, sourceDeltas, coverVerts, coverTris, up, options);
+    }
     // Always sample the same signed pressure for the outfit and reference.
-    auto bodyDeltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, bodyVerts, radius);
+    auto bodyDeltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, bodyVerts, radius, bulge);
     std::vector<Vector3> sampled;
     if (skinPatch)
         sampled = bodyDeltas;
@@ -1447,55 +1495,50 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     for (size_t i = 0; i < influence.size(); i++)
         bodyDeltas[i] *= influence[i];
 
-    const bool cuffs = area == SqueezeArea::Cuffs;
     const bool compensate = skinPatch && options.compensatePatch;
     const bool affectBody = skinPatch && options.affectBody;
-    const bool fullPatch = skinPatch && (area == SqueezeArea::Lattice || compensate || affectBody);
     if ((affectBody && (!std::isfinite(options.bodyGap) || options.bodyGap < 0)) ||
         (compensate && !std::isfinite(options.extraLift)))
         return OpResult::Fail("Invalid skin patch offset.");
     std::vector<float> response;
     std::vector<Vector3> lift;
-    std::vector<Vector3> patchDeltas;
     std::vector<bool> underCuff;
-    if (skinPatch || (cuffs && !followers.empty())) {
-        const auto normals = ClippingFixer::OutwardVertexNormals(bodyVerts, bodyTris);
+    if (skinPatch) {
         const auto boundary = MeshAnalysis::NearOpenEdges(bodyVerts, bodyTris, 0, options.weldDistance);
-        patchDeltas = bodyDeltas;
-        if (skinPatch) {
-            skinPatch->pressure.resize(bodyVerts.size());
-            response.resize(bodyVerts.size());
-        }
+        skinPatch->pressure.resize(bodyVerts.size());
+        response.resize(bodyVerts.size());
         underCuff.resize(bodyVerts.size());
         for (size_t i = 0; i < bodyVerts.size(); i++) {
             underCuff[i] = cuffs && sourceDeltas[i].dot(normals[i]) < 0;
-            // Keep the signed field for the heatmap even when the patch is lifted.
-            const float distance = bodyDeltas[i].dot(normals[i]);
-            if (boundary[i] || (!fullPatch && distance <= SqueezePatchInset))
-                patchDeltas[i] = {};
-            if (skinPatch) {
-                skinPatch->pressure[i] = fullPatch && boundary[i] ? 0.0f : distance;
-                if (!boundary[i] && (limb.empty() || limb[i]) && (bodyWeights.empty() || bodyWeights[i] > 0))
-                    response[i] = influence.empty() ? 1.0f : influence[i];
-            }
+            if (boundary[i])
+                bodyDeltas[i] = {};
+            skinPatch->pressure[i] = bodyDeltas[i].dot(normals[i]);
+            if (!boundary[i] && (limb.empty() || limb[i]) && (bodyWeights.empty() || bodyWeights[i] > 0))
+                response[i] = influence.empty() ? 1.0f : influence[i];
+        }
+        // Keep the fine detail of a breast moving together. Raw normals on
+        // opposite sides of a small bump would pull its triangles across it.
+        if (area == SqueezeArea::Breasts) {
+            normals = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, normals, bodyVerts, radius);
+            for (auto& normal : normals)
+                normal.Normalize();
         }
         if (compensate) {
             // Lift the whole groove and its shoulders together. Clamping negative
             // deltas individually would flatten the bottom and erase the squeeze.
-            lift = MeshDeform::PatchLift(bodyVerts, bodyTris, normals, patchDeltas, response,
+            lift = MeshDeform::PatchLift(bodyVerts, bodyTris, normals, bodyDeltas, response,
                                          options.depthWidth + options.bulgeWidth + radius, std::max(radius, 2 * options.bulgeWidth),
                                          2 * SqueezePatchInset + options.extraLift, options.weldDistance);
             for (size_t i = 0; i < lift.size(); ++i)
-                patchDeltas[i] += lift[i];
+                bodyDeltas[i] += lift[i];
         }
     }
-    OpResult result = addShape(body, bodyVerts, bodyTris, skinPatch ? patchDeltas : bodyDeltas);
+    OpResult result = addShape(body, bodyVerts, bodyTris, bodyDeltas);
     if (!result.ok)
         return result;
     if (skinPatch) {
         if (edit.usss.empty())
-            return OpResult::Fail(fullPatch ? "No skin patch vertices moved. Check the mask and depth."
-                                               : "No outward bulge for a skin patch. Check the mask and edge bulge.");
+            return OpResult::Fail("No skin patch vertices moved. Check the mask and depth.");
         // Grow from all moving vertices along the mesh. Cuffs need a second
         // stationary ring and overlap under the garment on the compressed side.
         std::vector<bool> keep(bodyVerts.size());
@@ -1514,13 +1557,11 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             }
         }
         skinPatch->keep = std::move(keep);
-        skinPatch->smoothOriginals = cuffs && !fullPatch;
     }
     if (edit.usss.empty())
         return OpResult::Fail("No reference vertices moved. Check the mask and depth.");
 
     // Mask the source of the motion for followers too, without attenuating a soft mask twice on the body.
-    auto& other = skinPatch ? bodyDeltas : patchDeltas;
     for (size_t i = 0; i < bodyWeights.size(); i++) {
         if (skinPatch) {
             skinPatch->pressure[i] *= bodyWeights[i];
@@ -1528,13 +1569,10 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         }
         if (!lift.empty())
             lift[i] *= bodyWeights[i];
-        if (!other.empty())
-            other[i] *= bodyWeights[i];
     }
 
     if (skinPatch) {
-        const auto normals = PatchNormals(bodyVerts, bodyTris);
-        auto recess = PatchDetails(*skinPatch, bodyVerts, bodyTris, normals, sourceDeltas, sampled, patchDeltas, response, radius, options);
+        auto recess = PatchDetails(*skinPatch, bodyVerts, bodyTris, normals, sourceDeltas, sampled, bodyDeltas, response, bulge, radius, options);
         if (affectBody) {
             // Share the largest required recess across copies of a split seam.
             for (const auto& seam : MeshAnalysis::CoincidentGroups(bodyVerts, options.weldDistance)) {
@@ -1553,8 +1591,14 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
                 // Only recess the reference where the patch would cross it.
                 // Never push the body out into the visible bulge.
                 const float inset = SqueezePatchInset * insetNormals[i].dot(normals[i]);
-                const float required = (inset + options.bodyGap) * response[i] + recess[i] - delta.dot(normals[i]);
-                auto movement = normals[i] * -std::max(0.0f, required);
+                const float offset = delta.dot(normals[i]);
+                const float required = (inset + options.bodyGap) * response[i] + recess[i] - offset;
+                if (required <= 0)
+                    continue;
+                auto movement = normals[i] * -required;
+                // Keep compressed breast detail aligned with its patch even when the cup pushes obliquely.
+                if (area == SqueezeArea::Breasts && offset < 0)
+                    movement += delta - normals[i] * offset;
                 movement.clampEpsilon(); // Match the precision used when reloading slider data.
                 if (!movement.IsZero()) {
                     skinPatch->bodyDiffs.emplace(i, movement);
@@ -1586,7 +1630,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         points.reserve(verts.size());
         for (const Vector3& v : verts)
             points.push_back(transform.ApplyTransform(v));
-        auto deltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, points, radius);
+        auto deltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, points, radius, bulge);
         if (area == SqueezeArea::Lattice)
             for (size_t i = 0; i < points.size(); i++)
                 deltas[i] *= cage.Influence(points[i]);
@@ -1597,18 +1641,23 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             const auto hits = MeshAnalysis::ClosestSurfacePoints(bodyVerts, bodyTris, points, reach);
             for (size_t i = 0; i < hits.size(); ++i) {
                 const auto& h = hits[i];
-                if (h.triangle < 0 || (area == SqueezeArea::Lattice && cage.Influence(points[i]) <= 0))
+                if (h.triangle < 0)
                     continue;
                 const auto& t = bodyTris[h.triangle];
-                const float fade = std::min(1.0f, 4 * (1 - h.distance / reach));
+                float fade = std::min(1.0f, 4 * (1 - h.distance / reach));
+                if (!influence.empty()) {
+                    // The source already fades. Limit a follower farther outside without fading twice.
+                    const float weight = influence[t.p1] * h.u + influence[t.p2] * h.v + influence[t.p3] * h.w;
+                    if (weight <= 0)
+                        continue;
+                    fade *= std::min(1.f, cage.Influence(points[i]) / weight);
+                }
                 deltas[i] += (lift[t.p1] * h.u + lift[t.p2] * h.v + lift[t.p3] * h.w) * fade;
             }
         }
-        if (cuffs && !affectBody)
-            MeshDeform::FitCuff(bodyVerts, bodyTris, patchDeltas, points, tris, deltas, radius);
-        else if (!lift.empty() || affectBody)
-            MeshDeform::RestoreClearance(bodyVerts, bodyTris, patchDeltas, points, deltas, radius, true);
-        else if (area == SqueezeArea::Breasts)
+        if (cuffs)
+            MeshDeform::FitCuff(bodyVerts, bodyTris, bodyDeltas, points, tris, deltas, radius);
+        else if (!lift.empty() || area == SqueezeArea::Breasts)
             MeshDeform::RestoreClearance(bodyVerts, bodyTris, bodyDeltas, points, deltas, radius, true);
         for (Vector3& delta : deltas)
             delta = inverse.ApplyTransformToDiff(delta);
@@ -1685,20 +1734,6 @@ static void RefineSqueezePatch(OutfitProject& project, NiShape* patch, const std
     patch->GetTriangles(tris);
     auto moved = verts;
     TargetDataDiffs result = *press;
-    if (plan.smoothOriginals) {
-        // Automatic cuffs use a one-sided bulge fitted over the intact limb.
-        std::vector<Vector3> deltas(verts.size());
-        for (const auto& [i, delta] : *press)
-            deltas[i] = delta;
-        float length = 0.0f;
-        for (const auto& t : tris)
-            length += verts[t.p1].DistanceTo(verts[t.p2]) + verts[t.p2].DistanceTo(verts[t.p3]) + verts[t.p3].DistanceTo(verts[t.p1]);
-        const auto smooth = MeshDeform::SampleContactDeltas(verts, tris, deltas, verts, 2 * length / (3 * tris.size()));
-        for (auto& [i, delta] : result)
-            if (!delta.IsZero(true))
-                delta = smooth[i];
-    }
-
     std::vector<uint16_t> source;
     for (size_t i = 0; i < plan.keep.size(); ++i)
         if (plan.keep[i])

@@ -1017,7 +1017,7 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
             if (i < kept) {
                 const auto original = static_cast<size_t>(verts[i].y * 11 + verts[i].x);
                 REQUIRE(original < bodyUVs.size());
-                if (area == SqueezeArea::Lattice && !border[i]) {
+                if (!border[i]) {
                     const auto& skin = ordinary.usss.front().restDiffs;
                     CHECK(press->count(i) == skin.count(original));
                     if (skin.count(original))
@@ -1099,15 +1099,18 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     }
 
     options.bulge = 0;
-    if (area == SqueezeArea::Lattice) {
-        REQUIRE(prepare().ok);
-        CHECK(plan.pressure.at(60) < 0);
-        CHECK(state.usss.at(0).restDiffs.count(60));
-    }
-    else {
-        CHECK_FALSE(prepare().ok);
-        CHECK(state.usss.empty());
-    }
+    REQUIRE(prepare().ok);
+    CHECK(plan.pressure.at(60) < 0);
+    CHECK(state.usss.at(0).restDiffs.count(60));
+    const auto squeeze = state.usss[0].restDiffs;
+    const auto follower = state.usss[1].restDiffs;
+    const auto details = plan.detail;
+    options.affectBody = true;
+    REQUIRE(prepare().ok);
+    CHECK_FALSE(plan.bodyDiffs.empty());
+    CHECK(state.usss[0].restDiffs == squeeze);
+    CHECK(state.usss[1].restDiffs == follower);
+    CHECK(plan.detail == details);
 }
 
 TEST_CASE("A coarse reference recedes under a subdivided squeeze patch only where needed", "[OutfitProject][Squeeze]") {
@@ -1185,6 +1188,24 @@ TEST_CASE("Breast squeeze requires reference weights and respects the edit mask"
     REQUIRE(state.usss.size() == 2);
     CHECK_FALSE(state.usss.front().restDiffs.count(60));
     CHECK(state.usss.front().restDiffs.count(61));
+    MeshDeform::ContactMorphOptions options;
+    SqueezePatch plan;
+    auto patch = [&]() {
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 2.5f, state, SqueezeArea::Breasts, &plan);
+    };
+    REQUIRE(patch().ok);
+    REQUIRE(state.usss.size() == 2);
+    const auto skin = state.usss.front().restDiffs;
+    const auto outfit = state.usss.back().restDiffs;
+    const auto detail = plan.detail;
+    CHECK(plan.pressure.at(61) < 0);
+    options.affectBody = true;
+    REQUIRE(patch().ok);
+    CHECK_FALSE(plan.bodyDiffs.count(60));
+    CHECK(plan.bodyDiffs.count(61));
+    CHECK(plan.detail == detail);
+    CHECK(state.usss.front().restDiffs == skin);
+    CHECK(state.usss.back().restDiffs == outfit);
     mesh->MaskFill(1.0f);
     CHECK_FALSE(prepare());
     CHECK(state.usss.empty());
@@ -1210,6 +1231,20 @@ TEST_CASE("Squeeze lattice clips both the reference and followers after smoothin
     CHECK_FALSE(state.usss[0].restDiffs.count(58)); // x=3
     CHECK_FALSE(state.usss[1].restDiffs.count(22));
     CHECK(state.usss[1].restDiffs.count(24));
+
+    {
+        SqueezePatch plan;
+        MeshDeform::ContactMorphOptions options;
+        options.compensatePatch = true;
+        options.extraLift = .15f;
+        cage.offset.x = 1.95f;
+        REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 2.5f, state, SqueezeArea::Lattice, &plan, &cage).ok);
+        REQUIRE(state.usss.size() == 2);
+        REQUIRE(plan.pressure.at(60) < 0);
+        CHECK(std::abs(state.usss[0].restDiffs.at(60).z) < .005f);
+        CHECK(std::abs(state.usss[1].restDiffs.at(24).z) < .005f);
+        cage.offset.x = 1;
+    }
 
     cage.degrees.z = 90;
     REQUIRE(preview().ok);
@@ -1372,6 +1407,20 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
     CHECK(patch.keep.at(12 * 32));
     CHECK(state.usss.back().restDiffs == outfit);
     CHECK(std::none_of(patch.keep.begin() + second, patch.keep.end(), [](bool keep) { return keep; }));
+
+    // Scaling one shoulder of the bracelet leaves the opposite shoulder and groove intact.
+    options.upperBulge = .6f;
+    REQUIRE(preview(&patch).ok);
+    CHECK(patch.pressure[17 * 32] == Catch::Approx(.6f * outward).margin(.001));
+    CHECK(patch.pressure[7 * 32] == Catch::Approx(skin.at(7 * 32).x).margin(.001));
+    CHECK(state.usss.front().restDiffs.at(12 * 32) == skin.at(12 * 32));
+    options.upperBulge = 1;
+    options.lowerBulge = 0;
+    REQUIRE(preview(nullptr).ok);
+    CHECK_FALSE(state.usss.front().restDiffs.count(7 * 32));
+    CHECK(state.usss.front().restDiffs.at(17 * 32) == skin.at(17 * 32));
+    CHECK(state.usss.front().restDiffs.at(12 * 32) == skin.at(12 * 32));
+    options.lowerBulge = 1;
 
     options.compensatePatch = true;
     REQUIRE(preview(nullptr).ok);

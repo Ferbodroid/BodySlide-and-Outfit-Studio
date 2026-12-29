@@ -241,6 +241,22 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto* depth = field(_("Depth"), options.depth, 0.01);
     auto* width = field(_("Depth falloff width"), options.depthWidth, 0.05);
     auto* bulge = field(_("Edge bulge"), options.bulge, 0.0);
+    fields->Add(new wxStaticText(&dlg, wxID_ANY, _("Bulge (%)")), 0, wxALIGN_CENTER_VERTICAL);
+    auto* bulgeRow = new wxBoxSizer(wxHORIZONTAL);
+    auto bulgeSide = [&](const wxString& label, float scale) {
+        bulgeRow->Add(new wxStaticText(&dlg, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+        auto* spin = new wxSpinCtrlDouble(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition, dlg.FromDIP(wxSize(72, -1)),
+                                          wxSP_ARROW_KEYS, 0, 200, 100 * scale, 5);
+        spin->SetDigits(0);
+        bulgeRow->Add(spin, 1, wxEXPAND);
+        return spin;
+    };
+    auto* upper = bulgeSide(_("Upper"), options.upperBulge);
+    bulgeRow->AddSpacer(8);
+    auto* lower = bulgeSide(_("Lower"), options.lowerBulge);
+    upper->SetToolTip(_("Scale the bulge above the garment. 100% keeps the Edge bulge setting."));
+    lower->SetToolTip(_("Scale the bulge below the garment. Automatic cuffs have only an upper rim."));
+    fields->Add(bulgeRow, 0, wxEXPAND);
     auto* bulgeWidth = field(_("Bulge width"), options.bulgeWidth, 0.05);
     auto* contact = field(_("Contact distance"), options.contactDistance, 0.01);
     auto* tent = field(_("Gap under fabric"), options.tentDistance, 0.0);
@@ -281,8 +297,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto useLattice = [&]() { return static_cast<SqueezeArea>(area->GetSelection()) == SqueezeArea::Lattice; };
 
     auto* patch = new wxCheckBox(&dlg, wxID_ANY, _("Generate skin patch"));
-    patch->SetToolTip(_("Create Slider subdivides the skin patch once. Lattice, compensation and body following "
-                        "keep the full squeeze. Other patches apply only the bulge."));
+    patch->SetToolTip(_("Create Slider subdivides the patch once. It keeps both squeeze and bulge in every pressure area."));
     auto* previewBody = new wxCheckBox(&dlg, wxID_ANY, _("Preview body"));
     previewBody->Disable();
     previewBody->SetToolTip(_("Show the underlying reference instead of the patch preview. The heatmap always shows the original pressure."));
@@ -346,10 +361,13 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             note->SetLabel(originalNote);
         else if (affectBody->IsChecked())
             note->SetLabel(_("The reference recedes only where needed.\nSave the reference with the outfit to include its movement."));
+        else if (!compensate->IsChecked())
+            note->SetLabel(_("The original body can show through the squeeze.\nEnable compensation or affect the original body for clearance."));
         else
             note->SetLabel(_("The original reference stays unchanged.\nSave the accessory without the full reference."));
         dlg.Layout();
     };
+    auto useCuffs = [&]() { return static_cast<SqueezeArea>(area->GetSelection()) == SqueezeArea::Cuffs; };
     auto state = std::make_unique<UndoStateProject>();
     SqueezePatch plan;
     auto settings = [&]() {
@@ -369,7 +387,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
                                contact->GetValue(), tent->GetValue(), radius->GetValue(), placement, useLattice() && mirrorX->IsChecked(),
                                patch->IsChecked() && compensate->IsChecked(), patch->IsChecked() && affectBody->IsChecked(),
                                patch->IsChecked() && compensate->IsChecked() ? extraLift->GetValue() : 0.0,
-                               patch->IsChecked() && affectBody->IsChecked() ? bodyGap->GetValue() : 0.0);
+                               patch->IsChecked() && affectBody->IsChecked() ? bodyGap->GetValue() : 0.0,
+                               upper->GetValue(), useCuffs() ? 100.0 : lower->GetValue());
     };
     auto last = settings();
     std::optional<OpResult> prepared;
@@ -424,7 +443,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         if (!prepared || !unchanged) {
             last = std::move(next);
             const auto& [covers, followers, mode, makePatch, d, w, b, bw, dist, gap, smoothing, placement, mirrored,
-                         liftPatch, moveBody, lift, gapUnderPatch] = last;
+                         liftPatch, moveBody, lift, gapUnderPatch, upperPercent, lowerPercent] = last;
             if (mode == SqueezeArea::Lattice) {
                 cage.mirrorX = mirrored;
                 cage.expansion = placement[0];
@@ -442,6 +461,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             options.depth = static_cast<float>(d);
             options.depthWidth = static_cast<float>(w);
             options.bulge = static_cast<float>(b);
+            options.upperBulge = static_cast<float>(upperPercent / 100);
+            options.lowerBulge = static_cast<float>(lowerPercent / 100);
             options.bulgeWidth = static_cast<float>(bw);
             options.contactDistance = static_cast<float>(dist);
             options.tentDistance = static_cast<float>(gap);
@@ -511,7 +532,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         if (automatic->IsChecked())
             timer.StartOnce(180);
     };
-    std::vector<wxSpinCtrlDouble*> spins{depth, width, bulge, bulgeWidth, contact, tent, radius, extraLift, bodyGap};
+    std::vector<wxSpinCtrlDouble*> spins{depth, width, bulge, upper, lower, bulgeWidth, contact, tent, radius, extraLift, bodyGap};
     spins.insert(spins.end(), cageSpins.begin(), cageSpins.end());
     for (auto* spin : spins) {
         spin->Bind(wxEVT_TEXT, changed);
@@ -521,6 +542,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     press->Bind(wxEVT_CHECKLISTBOX, changed);
     follow->Bind(wxEVT_CHECKLISTBOX, changed);
     area->Bind(wxEVT_CHOICE, [&](wxCommandEvent& event) {
+        lower->Enable(!useCuffs());
         if (showCage->IsShown() != useLattice()) {
             restore();
             layout->Show(cageFields, useLattice());

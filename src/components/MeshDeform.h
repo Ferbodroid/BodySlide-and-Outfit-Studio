@@ -52,6 +52,8 @@ struct ContactMorphOptions {
 	float extraLift = 0.0f;        // Signed adjustment to the measured lift, in NIF units
 	bool affectBody = false;      // Include the reference in the skin patch slider
 	float bodyGap = 0.05f;        // Inward distance from the patch at full strength
+	float upperBulge = 1.0f;     // Multipliers for outward motion above and below the garment
+	float lowerBulge = 1.0f;
 };
 
 struct ContactMorph {
@@ -97,13 +99,19 @@ std::vector<nifly::Vector3> CuffDeltas(const std::vector<nifly::Vector3>& restBo
                                        const ContactMorphOptions& options,
                                        std::vector<bool>* limb = nullptr);
 
+struct BulgeSample {
+	nifly::Vector3 normal;
+	float scale = 1.0f;
+};
+
 // Sample the same displacement field on the body and the outfit. Averaging vectors over a physical radius
 // lets small details move together even where their normals differ or the mesh is very dense.
 std::vector<nifly::Vector3> SampleContactDeltas(const std::vector<nifly::Vector3>& bodyVerts,
                                                const std::vector<nifly::Triangle>& bodyTris,
                                                const std::vector<nifly::Vector3>& deltas,
                                                const std::vector<nifly::Vector3>& points,
-                                               float radius);
+                                               float radius,
+                                               const std::vector<BulgeSample>& bulge = {});
 
 // Extend the measured depth over the adjacent bulge so lifting the patch preserves its relief.
 std::vector<nifly::Vector3> PatchLift(const std::vector<nifly::Vector3>& body,
@@ -113,8 +121,7 @@ std::vector<nifly::Vector3> PatchLift(const std::vector<nifly::Vector3>& body,
                                      const std::vector<float>& support,
                                      float width, float fade, float clearance, float weldDistance);
 
-// Fit a sleeve or stocking over the unsqueezed limb and its visible bulge.
-// Use the same clearance when the skin is exported separately.
+// Fit a sleeve or stocking over the squeezed surface.
 void FitCuff(const std::vector<nifly::Vector3>& body,
              const std::vector<nifly::Triangle>& bodyTris,
              const std::vector<nifly::Vector3>& bulge,
