@@ -1124,6 +1124,94 @@ TEST_CASE("Squeeze lattice clips both the reference and followers after smoothin
     CHECK(cage.grid.dimensions.x == 0);
 }
 
+TEST_CASE("Lattice fits the unmasked pressing surface and mirrors at world X zero", "[OutfitProject][Squeeze][lattice]") {
+    ProjectFixture f(.2f);
+    nifly::MatTransform toWorld;
+    toWorld.translation.x = -5;
+    for (auto* shape : {f.body, f.skirt})
+        f.project.GetWorkAnim()->SetTransformShapeToGlobal(shape, toWorld);
+
+    auto* skirt = f.host.GetShapeMesh("Skirt");
+    REQUIRE(skirt);
+    std::vector<float> mask(skirt->nVerts);
+    for (int i = 0; i < skirt->nVerts; i++)
+        mask[i] = i % 7 >= 2 && i % 7 <= 4 ? 1.f : 0.f; // Two bands in a single shape.
+    REQUIRE(MaskOps::SetMask(*skirt, mask));
+
+    SqueezeLattice cage;
+    cage.falloff = .5f;
+    UndoStateProject state;
+    auto preview = [&]() {
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, {}, 1.f, state, SqueezeArea::Lattice, nullptr, &cage);
+    };
+    REQUIRE(preview().ok);
+    CHECK(cage.grid.center.x == Catch::Approx(5));
+    cage.mirrorX = true;
+    REQUIRE(preview().ok);
+    REQUIRE(state.usss.size() == 2);
+    CHECK(cage.grid.center.x == Catch::Approx(9.16667f).margin(.001));
+    CHECK(cage.Reflect(cage.grid.center).x == Catch::Approx(.83333f).margin(.001));
+    CHECK(cage.Influence({5, 5, 0}) == 0);
+    CHECK_FALSE(state.usss[0].restDiffs.count(60));
+    CHECK(state.usss[0].restDiffs.count(56));
+    CHECK(state.usss[0].restDiffs.count(64));
+    CHECK(state.usss[1].restDiffs.count(22));
+    CHECK(state.usss[1].restDiffs.count(26));
+    CHECK_FALSE(state.usss[1].restDiffs.count(24));
+
+    // Mirroring the cage must not copy pressure onto a masked side.
+    for (int i = 0; i < skirt->nVerts; i++)
+        if (i % 7 < 2)
+            mask[i] = 1;
+    REQUIRE(MaskOps::SetMask(*skirt, mask));
+    REQUIRE(preview().ok);
+    REQUIRE(state.usss.size() == 2);
+    CHECK_FALSE(state.usss[0].restDiffs.count(56));
+    CHECK(state.usss[0].restDiffs.count(64));
+    CHECK_FALSE(state.usss[1].restDiffs.count(22));
+    cage.mirrorX = false;
+    REQUIRE(preview().ok);
+    CHECK(cage.grid.center.x == Catch::Approx(9.16667f).margin(.001));
+
+    cage.mirrorX = true;
+    cage.degrees.z = 30;
+    cage.offset.x = -.5f;
+    REQUIRE(preview().ok);
+    const auto p = cage.grid.center + cage.grid.rotation * Vector3(cage.grid.dimensions.x * .5f + .25f, 1, 0);
+    CHECK(cage.Influence(p) == Catch::Approx(.5f).margin(.0001));
+    CHECK(cage.Influence(cage.Reflect(p)) == Catch::Approx(.5f).margin(.0001));
+    cage.expansion = 10;
+    REQUIRE(preview().ok);
+    CHECK(cage.Influence({5, 5, 0}) == 1); // Overlapping boxes never add pressure twice.
+    skirt->MaskFill(1);
+    CHECK_FALSE(preview().ok);
+    CHECK(state.usss.empty());
+    CHECK(cage.grid.dimensions.x == 0);
+}
+
+TEST_CASE("World X mirror stays fixed when the reference rotates, scales and moves", "[OutfitProject][Squeeze][lattice]") {
+    ProjectFixture f(.2f);
+    nifly::MatTransform toWorld;
+    toWorld.rotation = nifly::RotVecToMat({0, 0, 1.57079633f});
+    toWorld.translation = {10, 3, 7};
+    toWorld.scale = 2;
+    for (auto* shape : {f.body, f.skirt})
+        f.project.GetWorkAnim()->SetTransformShapeToGlobal(shape, toWorld);
+
+    SqueezeLattice cage;
+    cage.mirrorX = true;
+    cage.degrees.z = 21;
+    cage.offset.x = .45f;
+    UndoStateProject state;
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, {}, 1.f, state, SqueezeArea::Lattice, nullptr, &cage).ok);
+    const auto p = cage.grid.center + cage.grid.rotation * Vector3(1, .4f, 0);
+    auto world = toWorld.ApplyTransform(p);
+    auto other = toWorld.ApplyTransform(cage.Reflect(p));
+    CHECK(std::abs(world.x) > 1);
+    world.x = -world.x;
+    CHECK(world.DistanceTo(other) < .0001f);
+}
+
 TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge", "[OutfitProject][Squeeze][lattice]") {
     ProjectFixture f;
     auto* nif = f.project.GetWorkNif();
@@ -1172,10 +1260,28 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
     for (const auto& diff : skin)
         CHECK(static_cast<size_t>(diff.first) < second);
     const auto outfit = state.usss.back().restDiffs;
+    const float inward = skin.at(12 * 32).x;
+    const float outward = skin.at(17 * 32).x;
     REQUIRE(preview(&patch).ok);
+    REQUIRE(patch.pressure.size() == limbs->GetNumVertices());
+    CHECK(patch.pressure[12 * 32] == Catch::Approx(inward).margin(.001));
+    CHECK(patch.pressure[17 * 32] == Catch::Approx(outward).margin(.001));
     REQUIRE(state.usss.size() == 2);
+    CHECK_FALSE(state.usss.front().restDiffs.count(12 * 32)); // Red is for preview only.
     CHECK(state.usss.back().restDiffs == outfit);
     CHECK(std::none_of(patch.keep.begin() + second, patch.keep.end(), [](bool keep) { return keep; }));
+
+    auto* mesh = f.host.GetShapeMesh("Limbs");
+    REQUIRE(mesh);
+    std::vector<float> mask(mesh->nVerts);
+    mask[12 * 32] = .5f;
+    mask[17 * 32] = 1;
+    REQUIRE(MaskOps::SetMask(*mesh, mask));
+    REQUIRE(preview(&patch).ok);
+    CHECK(patch.pressure.at(12 * 32) == Catch::Approx(.5f * inward).margin(.001));
+    CHECK(patch.pressure.at(17 * 32) == 0);
+    CHECK_FALSE(state.usss.at(0).restDiffs.count(17 * 32));
+    mesh->MaskFill(0);
     cage.expansion = 0;
     cage.falloff = .75f;
     REQUIRE(preview(nullptr).ok);

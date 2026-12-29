@@ -107,10 +107,10 @@ struct SqueezePreviewShape {
     std::unique_ptr<Vector3[]> savedColors;
     bool savedOverride = false, savedAlpha = false;
 
-    void ShowHeatmap(const UndoStateShape& change) {
+    void ShowHeatmap(const UndoStateShape& change, const std::vector<float>* pressure) {
         if (!mesh->vcolors)
             return;
-        if (normals.empty()) {
+        if (!pressure && normals.empty()) {
             std::vector<Triangle> tris;
             shape->GetTriangles(tris);
             normals = ClippingFixer::OutwardVertexNormals(original, tris);
@@ -125,10 +125,18 @@ struct SqueezePreviewShape {
         }
         const Vector3 gray(0.5f, 0.5f, 0.5f);
         mesh->ColorFill(gray);
-        for (const auto& [i, delta] : change.restDiffs) {
-            const float distance = delta.dot(normals[i]);
+        auto paint = [&](size_t i, float distance) {
             const Vector3 color = distance < 0 ? Vector3(1, 0, 0) : Vector3(0, 1, 0);
             mesh->vcolors[i] = gray + (color - gray) * std::sqrt(std::min(1.0f, std::abs(distance)));
+        };
+        if (pressure) {
+            for (size_t i = 0; i < pressure->size(); i++)
+                if ((*pressure)[i] != 0)
+                    paint(i, (*pressure)[i]);
+        }
+        else {
+            for (const auto& [i, delta] : change.restDiffs)
+                paint(i, delta.dot(normals[i]));
         }
     }
 
@@ -142,12 +150,13 @@ struct SqueezePreviewShape {
     }
 };
 
-void DrawSqueezeLattice(GLSurface& view, Mesh& body, const AdaptiveShrinkwrap::Grid& grid) {
+void DrawSqueezeLattice(GLSurface& view, Mesh& body, const SqueezeLattice& cage) {
+    const auto& grid = cage.grid;
     Mesh box;
-    box.nVerts = 8;
-    box.verts = std::make_unique<Vector3[]>(8);
+    box.nVerts = cage.mirrorX ? 16 : 8;
+    box.verts = std::make_unique<Vector3[]>(box.nVerts);
     std::vector<Edge> edges;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < box.nVerts; i++) {
         Vector3 p;
         for (int axis = 0; axis < 3; axis++) {
             const int bit = 1 << axis;
@@ -155,7 +164,9 @@ void DrawSqueezeLattice(GLSurface& view, Mesh& body, const AdaptiveShrinkwrap::G
             if (!(i & bit))
                 edges.emplace_back(i, i | bit);
         }
-        const auto vertex = grid.center + grid.rotation * p;
+        auto vertex = grid.center + grid.rotation * p;
+        if (i >= 8)
+            vertex = cage.Reflect(vertex);
         box.verts[i] = body.TransformPosMeshToModel(Mesh::TransformPosNifToMesh(vertex));
     }
     view.AddVisEdges(&box, edges, "SqueezeLattice", {.2f, .75f, 1.0f});
@@ -262,6 +273,9 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     showCage->SetToolTip(_("Preview the full-strength box. Expansion adds space on each side before scaling. "
                            "Outside the box, movement fades to zero over the exterior falloff distance."));
     cageFields->Add(showCage);
+    auto* mirrorX = new wxCheckBox(&dlg, wxID_ANY, _("X Mirror"));
+    mirrorX->SetToolTip(_("Fit one side and reflect its lattice across world X = 0. Each side uses its own contact and masks."));
+    cageFields->Add(mirrorX);
     layout->Add(cageFields, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
     layout->Hide(cageFields);
     auto useLattice = [&]() { return static_cast<SqueezeArea>(area->GetSelection()) == SqueezeArea::Lattice; };
@@ -273,7 +287,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto* automatic = new wxCheckBox(&dlg, wxID_ANY, _("Auto preview"));
     auto* heatmap = new wxCheckBox(&dlg, wxID_ANY, _("Heatmap (red in, green out)"));
     automatic->SetToolTip(_("Preview after you change a setting. Show Original pauses the preview until the next change."));
-    heatmap->SetToolTip(_("Colors show movement along the surface normal. Gray is zero. Full color is one NIF unit or more."));
+    heatmap->SetToolTip(_("Gray is zero. Full color is one NIF unit or more. With a skin patch, red shows pressure under the garment. "
+                          "Only the outward bulge is applied to the patch."));
     display->Add(automatic, 0, wxRIGHT, 10);
     display->Add(heatmap);
     layout->Add(display, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
@@ -318,7 +333,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
                 placement[i] = static_cast<float>(cageSpins[i]->GetValue());
         return std::make_tuple(std::move(covers), std::move(followers), static_cast<SqueezeArea>(area->GetSelection()), patch->IsChecked(),
                                depth->GetValue(), width->GetValue(), bulge->GetValue(), bulgeWidth->GetValue(),
-                               contact->GetValue(), tent->GetValue(), radius->GetValue(), placement);
+                               contact->GetValue(), tent->GetValue(), radius->GetValue(), placement, useLattice() && mirrorX->IsChecked());
     };
     auto last = settings();
     std::optional<OpResult> prepared;
@@ -329,8 +344,10 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto setHeatmap = [&](bool enabled) {
         auto view = displaySettings;
         if (enabled) {
-            for (const auto& change : state->usss)
-                shown.at(change.shapeName).ShowHeatmap(change);
+            for (const auto& change : state->usss) {
+                auto& item = shown.at(change.shapeName);
+                item.ShowHeatmap(change, item.shape == body && std::get<3>(last) ? &plan.pressure : nullptr);
+            }
             view.vertexColors = true;
             view.textures = view.tints = view.mask = view.weightColors = false;
         }
@@ -345,7 +362,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         if (!useLattice() || !showCage->IsChecked() || cage.grid.dimensions.x <= 0)
             return;
         if (auto* mesh = glView->GetMesh(body->name.get()))
-            DrawSqueezeLattice(glView->gls, *mesh, cage.grid);
+            DrawSqueezeLattice(glView->gls, *mesh, cage);
     };
     auto restore = [&]() {
         timer.Stop();
@@ -370,8 +387,9 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             return false;
         if (!prepared || !unchanged) {
             last = std::move(next);
-            const auto& [covers, followers, mode, makePatch, d, w, b, bw, dist, gap, smoothing, placement] = last;
+            const auto& [covers, followers, mode, makePatch, d, w, b, bw, dist, gap, smoothing, placement, mirrored] = last;
             if (mode == SqueezeArea::Lattice) {
+                cage.mirrorX = mirrored;
                 cage.expansion = placement[0];
                 cage.falloff = placement[1];
                 for (int i = 0; i < 3; i++) {
@@ -451,6 +469,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         spin->Bind(wxEVT_TEXT, changed);
         spin->Bind(wxEVT_SPINCTRLDOUBLE, changed);
     }
+    mirrorX->Bind(wxEVT_CHECKBOX, changed);
     press->Bind(wxEVT_CHECKLISTBOX, changed);
     follow->Bind(wxEVT_CHECKLISTBOX, changed);
     area->Bind(wxEVT_CHOICE, [&](wxCommandEvent& event) {

@@ -1104,14 +1104,14 @@ static constexpr float SqueezePatchInset = 0.01f;
 // The cage limits the reach of contact, including the free skin beside a band.
 // Where it cuts several surfaces, let each connected accessory pick the surface
 // closest to most of its vertices. Two bracelets in one shape can pick different arms.
-static std::vector<float> SqueezeInfluence(const AdaptiveShrinkwrap::Grid& grid,
+static std::vector<float> SqueezeInfluence(const SqueezeLattice& cage,
                                            const std::vector<Vector3>& body, const std::vector<Triangle>& bodyTris,
                                            const std::vector<Vector3>& cover, const std::vector<Triangle>& coverTris,
                                            const MeshDeform::ContactMorphOptions& options) {
     std::vector<float> weights(body.size());
     std::vector<bool> inside(body.size());
     for (size_t i = 0; i < body.size(); i++) {
-        weights[i] = grid.Influence(body[i]);
+        weights[i] = cage.Influence(body[i]);
         inside[i] = weights[i] > 0;
     }
     int count = 0;
@@ -1122,14 +1122,17 @@ static std::vector<float> SqueezeInfluence(const AdaptiveShrinkwrap::Grid& grid,
     int pieces = 0;
     const auto accessory = MeshAnalysis::ConnectedParts(cover, coverTris, options.weldDistance, nullptr, &pieces);
     const auto hits = MeshAnalysis::ClosestSurfacePoints(body, bodyTris, cover, std::max(options.contactDistance, options.tentDistance));
-    std::vector<std::map<int, int>> votes(pieces);
+    // A single connected outfit can span both legs. Vote independently on each side.
+    std::vector<std::map<int, int>> votes(cage.mirrorX ? 2 * pieces : pieces);
     for (size_t i = 0; i < hits.size(); i++) {
-        if (hits[i].triangle < 0 || grid.Influence(cover[i]) <= 0)
+        if (hits[i].triangle < 0 || cage.Influence(cover[i]) <= 0)
             continue;
+        const bool opposite = cage.mirrorX && cage.normal.dot(cover[i]) < cage.plane;
+        auto& piece = votes[accessory[i] + (opposite ? pieces : 0)];
         const auto& t = bodyTris[hits[i].triangle];
         for (auto v : {t.p1, t.p2, t.p3})
             if (parts[v] >= 0)
-                ++votes[accessory[i]][parts[v]];
+                ++piece[parts[v]];
     }
     std::vector<bool> keep(count);
     for (const auto& piece : votes) {
@@ -1229,24 +1232,33 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         }
 
         // Restrict the pressure source only. The entire garment can still follow the result.
-        if (area == SqueezeArea::OpenEdges || area == SqueezeArea::Unmasked) {
+        const bool fitLattice = area == SqueezeArea::Lattice;
+        if (fitLattice || area == SqueezeArea::OpenEdges || area == SqueezeArea::Unmasked) {
             std::vector<bool> selected;
             if (area == SqueezeArea::OpenEdges) {
                 // A band needs room to reach full depth between its two falloffs.
                 selected = MeshAnalysis::NearOpenEdges(verts, tris, 2 * options.depthWidth, options.weldDistance);
             }
             else {
-                const auto weights = MaskOps::FixWeights(GetMesh(shape->name.get()));
-                if (weights.size() != verts.size())
+                auto* mesh = GetMesh(shape->name.get());
+                if (!mesh || static_cast<size_t>(mesh->nVerts) != verts.size())
+                    return OpResult::Fail("Missing or outdated mesh for " + shape->name.get());
+                const auto weights = MaskOps::FixWeights(mesh);
+                if (!fitLattice && weights.empty())
                     return OpResult::Fail("Mask the parts that should not press into the reference on " + shape->name.get());
                 for (float w : weights)
                     selected.push_back(w > 0.0f);
             }
             tris.erase(std::remove_if(tris.begin(), tris.end(), [&](const Triangle& t) {
-                if (std::max({t.p1, t.p2, t.p3}) >= selected.size())
-                    return false; // AppendSurface reports the invalid triangle.
+                if (selected.empty() || std::max({t.p1, t.p2, t.p3}) >= selected.size())
+                    return false; // No mask, or an invalid triangle for AppendSurface to report.
+                // A masked corner must not enlarge the fitted cage.
+                if (fitLattice)
+                    return !selected[t.p1] || !selected[t.p2] || !selected[t.p3];
                 return !selected[t.p1] && !selected[t.p2] && !selected[t.p3];
             }), tris.end());
+            if (fitLattice && tris.empty())
+                continue;
             if (tris.empty())
                 return OpResult::Fail("No pressure area on " + shape->name.get() + ". For a closed shape, use a mask or the whole surface.");
         }
@@ -1256,9 +1268,14 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
 
     SqueezeLattice defaults;
     auto& cage = lattice ? *lattice : defaults;
+    const auto bodyWeights = MaskOps::FixWeights(GetMesh(body->name.get()));
+    if (!bodyWeights.empty() && bodyWeights.size() != bodyVerts.size())
+        return OpResult::Fail("Outdated reference mesh.");
     std::vector<float> influence;
     if (area == SqueezeArea::Lattice) {
-        if (coverTris.empty() || !std::isfinite(cage.expansion) || cage.expansion < 0 || !std::isfinite(cage.falloff) || cage.falloff <= 0)
+        if (coverTris.empty())
+            return OpResult::Fail("Unmask a pressing surface to fit the lattice.");
+        if (!std::isfinite(cage.expansion) || cage.expansion < 0 || !std::isfinite(cage.falloff) || cage.falloff <= 0)
             return OpResult::Fail("Select a pressing surface and a positive lattice falloff.");
         for (const auto& t : bodyTris)
             if (std::max({t.p1, t.p2, t.p3}) >= bodyVerts.size())
@@ -1277,7 +1294,20 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             }
         }
         coverVerts.swap(surface);
-        auto grid = AdaptiveShrinkwrap::FitGrid(coverVerts);
+        // Fold only the bounds. Contact and masks stay on their original side.
+        AdaptiveShrinkwrap::Grid grid;
+        if (cage.mirrorX) {
+            // World X = scale * dot(rotation[0], point) + translation.x.
+            cage.normal = bodyToGlobal.rotation[0];
+            cage.plane = -bodyToGlobal.translation.x / bodyToGlobal.scale;
+            auto folded = coverVerts;
+            for (auto& p : folded)
+                if (cage.normal.dot(p) < cage.plane)
+                    p = cage.Reflect(p);
+            grid = AdaptiveShrinkwrap::FitGrid(folded);
+        }
+        else
+            grid = AdaptiveShrinkwrap::FitGrid(coverVerts);
         grid.center += cage.offset;
         grid.falloff = cage.falloff;
         for (int k = 0; k < 3; k++) {
@@ -1289,7 +1319,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             grid.rotation = RotVecToMat(angle) * grid.rotation;
         }
         cage.grid = grid;
-        influence = SqueezeInfluence(grid, bodyVerts, bodyTris, coverVerts, coverTris, options);
+        influence = SqueezeInfluence(cage, bodyVerts, bodyTris, coverVerts, coverTris, options);
     }
     if (area == SqueezeArea::Breasts) {
         sourceDeltas = MeshDeform::BreastDeltas(restBody, bodyVerts, bodyTris, bones, coverVerts, coverTris, options);
@@ -1303,13 +1333,13 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         if (area == SqueezeArea::Lattice) {
             bool contact = false;
             for (size_t i = 0; i < influence.size(); i++) {
-                if (influence[i] <= 0)
+                if (influence[i] <= 0 || (!bodyWeights.empty() && !bodyWeights[i]))
                     morph.deltas[i] = {};
                 else if (morph.edgeDistance[i] >= 0)
                     contact = true;
             }
             if (!contact)
-                return OpResult::Fail("No contact inside the lattice. Move or expand the cage.");
+                return OpResult::Fail("No unmasked contact inside the lattice. Check the masks or adjust the cage.");
         }
         sourceDeltas = std::move(morph.deltas);
     }
@@ -1357,10 +1387,15 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         const auto normals = ClippingFixer::OutwardVertexNormals(bodyVerts, bodyTris);
         const auto boundary = MeshAnalysis::NearOpenEdges(bodyVerts, bodyTris, 0, options.weldDistance);
         patchDeltas = bodyDeltas;
+        if (skinPatch)
+            skinPatch->pressure.resize(bodyVerts.size());
         underCuff.resize(bodyVerts.size());
         for (size_t i = 0; i < bodyVerts.size(); i++) {
             underCuff[i] = cuffs && sourceDeltas[i].dot(normals[i]) < 0;
-            if (boundary[i] || patchDeltas[i].dot(normals[i]) <= SqueezePatchInset)
+            const float distance = bodyDeltas[i].dot(normals[i]);
+            if (skinPatch)
+                skinPatch->pressure[i] = distance;
+            if (boundary[i] || distance <= SqueezePatchInset)
                 patchDeltas[i] = {};
         }
     }
@@ -1394,12 +1429,13 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         return OpResult::Fail("No reference vertices moved. Check the mask and depth.");
 
     // Mask the source of the motion for followers too, without attenuating a soft mask twice on the body.
-    const auto weights = MaskOps::FixWeights(GetMesh(body->name.get()));
     auto& other = skinPatch ? bodyDeltas : patchDeltas;
-    for (size_t i = 0; i < weights.size(); i++) {
-        sourceDeltas[i] *= weights[i];
+    for (size_t i = 0; i < bodyWeights.size(); i++) {
+        sourceDeltas[i] *= bodyWeights[i];
+        if (skinPatch)
+            skinPatch->pressure[i] *= bodyWeights[i];
         if (!other.empty())
-            other[i] *= weights[i];
+            other[i] *= bodyWeights[i];
     }
 
     std::unordered_set<NiShape*> seen;
@@ -1423,7 +1459,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         auto deltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, points, radius);
         if (area == SqueezeArea::Lattice)
             for (size_t i = 0; i < points.size(); i++)
-                deltas[i] *= cage.grid.Influence(points[i]);
+                deltas[i] *= cage.Influence(points[i]);
         if (cuffs)
             MeshDeform::FitCuff(bodyVerts, bodyTris, patchDeltas, points, tris, deltas, radius);
         else if (area == SqueezeArea::Breasts)

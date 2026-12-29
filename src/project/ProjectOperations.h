@@ -14,6 +14,7 @@ See the included LICENSE file
 #include "components/PoseData.h"
 #include "components/SliderPresets.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -68,13 +69,26 @@ enum class SqueezeArea { Surface, OpenEdges, Unmasked, Cuffs, Breasts, Lattice }
 struct SqueezeLattice {
     float expansion = 1.5f, falloff = 2.0f;
     nifly::Vector3 offset, degrees, scale{1, 1, 1};
-    // Fitted cage in reference NIF coordinates, also used by the preview.
+    bool mirrorX = false;
+
+    // Fitted cage and world X=0 plane expressed in reference NIF coordinates.
     AdaptiveShrinkwrap::Grid grid;
+    nifly::Vector3 normal{1, 0, 0};
+    float plane = 0;
+    nifly::Vector3 Reflect(const nifly::Vector3& p) const {
+        return p - normal * (2 * (normal.dot(p) - plane));
+    }
+    float Influence(const nifly::Vector3& p) const {
+        float w = grid.Influence(p);
+        return mirrorX ? std::max(w, grid.Influence(Reflect(p))) : w;
+    }
 };
 
 struct SqueezePatch {
     std::vector<bool> keep;
     bool refine = false;
+    // Signed movement for preview only. The patch receives just the outward bulge.
+    std::vector<float> pressure;
 };
 
 enum class ClippingFixMode { Shapes, Sliders };
