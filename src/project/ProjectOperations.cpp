@@ -1370,7 +1370,6 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     };
 
     // Always sample the same signed pressure for the outfit and reference.
-    // Over an unchanged limb only the outward part of the skin is visible.
     auto bodyDeltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, bodyVerts, radius);
     for (size_t i = 0; i < limb.size(); i++)
         if (!limb[i])
@@ -1381,6 +1380,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         bodyDeltas[i] *= influence[i];
 
     const bool cuffs = area == SqueezeArea::Cuffs;
+    const bool latticePatch = skinPatch && area == SqueezeArea::Lattice;
     std::vector<Vector3> patchDeltas;
     std::vector<bool> underCuff;
     if (skinPatch || (cuffs && !followers.empty())) {
@@ -1392,11 +1392,12 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         underCuff.resize(bodyVerts.size());
         for (size_t i = 0; i < bodyVerts.size(); i++) {
             underCuff[i] = cuffs && sourceDeltas[i].dot(normals[i]) < 0;
+            // Lattice transfers the full deformation to the patch. Keep open seams fixed.
             const float distance = bodyDeltas[i].dot(normals[i]);
-            if (skinPatch)
-                skinPatch->pressure[i] = distance;
-            if (boundary[i] || distance <= SqueezePatchInset)
+            if (boundary[i] || (!latticePatch && distance <= SqueezePatchInset))
                 patchDeltas[i] = {};
+            if (skinPatch)
+                skinPatch->pressure[i] = latticePatch && boundary[i] ? 0.0f : distance;
         }
     }
     OpResult result = addShape(body, bodyVerts, bodyTris, skinPatch ? patchDeltas : bodyDeltas);
@@ -1404,8 +1405,9 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         return result;
     if (skinPatch) {
         if (edit.usss.empty())
-            return OpResult::Fail("No outward bulge for a skin patch. Check the mask and edge bulge.");
-        // Grow from the unmasked bulge along the mesh. Cuffs need a second
+            return OpResult::Fail(latticePatch ? "No skin patch vertices moved. Check the mask and depth."
+                                               : "No outward bulge for a skin patch. Check the mask and edge bulge.");
+        // Grow from all moving vertices along the mesh. Cuffs need a second
         // stationary ring and overlap under the garment on the compressed side.
         std::vector<bool> keep(bodyVerts.size());
         for (const auto& entry : edit.usss.front().restDiffs)

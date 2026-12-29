@@ -946,18 +946,19 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     mask[0] = 1.0f;
     mask[1] = 0.5f;
     REQUIRE(MaskOps::SetMask(*mesh, mask));
+    const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::Lattice);
     UndoStateProject ordinary;
-    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 1.0f, ordinary).ok);
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 1.0f, ordinary, area).ok);
     REQUIRE(ordinary.usss.size() == 2);
     const auto& expected = ordinary.usss[1].restDiffs;
     REQUIRE_FALSE(expected.empty());
     CHECK_FALSE(expected.count(0));
 
     SqueezePatch plan;
-    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {}, options, 1.0f, state, SqueezeArea::Surface, &plan).ok);
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {}, options, 1.0f, state, area, &plan).ok);
     REQUIRE(state.usss.size() == 1);
     auto prepare = [&]() {
-        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt, f.skirt}, options, 1.0f, state, SqueezeArea::Surface, &plan);
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt, f.skirt}, options, 1.0f, state, area, &plan);
     };
     REQUIRE(prepare().ok);
     REQUIRE(state.usss.size() == 2);
@@ -965,7 +966,8 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     REQUIRE(nif->GetShapes().size() == 2);
     CHECK_FALSE(f.ops.CreateSqueezePatch(state, plan, "Grow", {f.skirt}).ok);
     REQUIRE_FALSE(plan.refine);
-    plan.refine = GENERATE(false, true);
+    if (area == SqueezeArea::Surface)
+        plan.refine = GENERATE(false, true);
     const auto kept = static_cast<size_t>(std::count(plan.keep.begin(), plan.keep.end(), true));
     REQUIRE(f.ops.CreateSqueezePatch(state, plan, "Press", {f.skirt}).ok);
     auto check = [&]() {
@@ -1002,6 +1004,12 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
             if (i < kept) {
                 const auto original = static_cast<size_t>(verts[i].y * 11 + verts[i].x);
                 REQUIRE(original < bodyUVs.size());
+                if (area == SqueezeArea::Lattice && !border[i]) {
+                    const auto& skin = ordinary.usss.front().restDiffs;
+                    CHECK(press->count(i) == skin.count(original));
+                    if (skin.count(original))
+                        CHECK(press->at(i).DistanceTo(skin.at(original)) < 1e-6f);
+                }
                 CHECK((*uvs)[i].u == bodyUVs[original].u);
                 CHECK((*uvs)[i].v == bodyUVs[original].v);
             }
@@ -1057,8 +1065,15 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     }
 
     options.bulge = 0;
-    CHECK_FALSE(prepare().ok);
-    CHECK(state.usss.empty());
+    if (area == SqueezeArea::Lattice) {
+        REQUIRE(prepare().ok);
+        CHECK(plan.pressure.at(60) < 0);
+        CHECK(state.usss.at(0).restDiffs.count(60));
+    }
+    else {
+        CHECK_FALSE(prepare().ok);
+        CHECK(state.usss.empty());
+    }
 }
 
 TEST_CASE("Breast squeeze requires reference weights and respects the edit mask", "[OutfitProject][Squeeze]") {
@@ -1253,7 +1268,7 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
     };
     REQUIRE(preview(nullptr).ok);
     REQUIRE(state.usss.size() == 2);
-    const auto& skin = state.usss.front().restDiffs;
+    const auto skin = state.usss.front().restDiffs;
     CHECK(skin.at(12 * 32).x < 0);
     CHECK(skin.at(17 * 32).x > 0);
     CHECK(skin.at(7 * 32).x > 0);
@@ -1267,7 +1282,8 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
     CHECK(patch.pressure[12 * 32] == Catch::Approx(inward).margin(.001));
     CHECK(patch.pressure[17 * 32] == Catch::Approx(outward).margin(.001));
     REQUIRE(state.usss.size() == 2);
-    CHECK_FALSE(state.usss.front().restDiffs.count(12 * 32)); // Red is for preview only.
+    CHECK(state.usss.front().restDiffs == skin);
+    CHECK(patch.keep.at(12 * 32));
     CHECK(state.usss.back().restDiffs == outfit);
     CHECK(std::none_of(patch.keep.begin() + second, patch.keep.end(), [](bool keep) { return keep; }));
 
@@ -1280,6 +1296,7 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
     REQUIRE(preview(&patch).ok);
     CHECK(patch.pressure.at(12 * 32) == Catch::Approx(.5f * inward).margin(.001));
     CHECK(patch.pressure.at(17 * 32) == 0);
+    CHECK(state.usss.at(0).restDiffs.at(12 * 32).x == Catch::Approx(.5f * inward));
     CHECK_FALSE(state.usss.at(0).restDiffs.count(17 * 32));
     mesh->MaskFill(0);
     cage.expansion = 0;

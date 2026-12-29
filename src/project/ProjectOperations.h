@@ -87,7 +87,7 @@ struct SqueezeLattice {
 struct SqueezePatch {
     std::vector<bool> keep;
     bool refine = false;
-    // Signed movement for preview only. The patch receives just the outward bulge.
+    // Signed movement for the heatmap, including pressure hidden by bulge-only patches.
     std::vector<float> pressure;
 };
 

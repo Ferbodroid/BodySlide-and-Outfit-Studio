@@ -281,14 +281,13 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto useLattice = [&]() { return static_cast<SqueezeArea>(area->GetSelection()) == SqueezeArea::Lattice; };
 
     auto* patch = new wxCheckBox(&dlg, wxID_ANY, _("Generate skin patch"));
-    patch->SetToolTip(_("Apply the bulge to a separate skin patch. Checked outfit shapes still move. Use a full body reference to locate cuffs."));
+    patch->SetToolTip(_("Lattice applies both squeeze and bulge to a separate patch. Other modes apply only the bulge. Checked outfit shapes still move."));
     layout->Add(patch, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
     auto* display = new wxBoxSizer(wxHORIZONTAL);
     auto* automatic = new wxCheckBox(&dlg, wxID_ANY, _("Auto preview"));
     auto* heatmap = new wxCheckBox(&dlg, wxID_ANY, _("Heatmap (red in, green out)"));
     automatic->SetToolTip(_("Preview after you change a setting. Show Original pauses the preview until the next change."));
-    heatmap->SetToolTip(_("Gray is zero. Full color is one NIF unit or more. With a skin patch, red shows pressure under the garment. "
-                          "Only the outward bulge is applied to the patch."));
+    heatmap->SetToolTip(_("Gray is zero. Full color is one NIF unit or more. Red shows inward pressure and green shows the outward bulge."));
     display->Add(automatic, 0, wxRIGHT, 10);
     display->Add(heatmap);
     layout->Add(display, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
