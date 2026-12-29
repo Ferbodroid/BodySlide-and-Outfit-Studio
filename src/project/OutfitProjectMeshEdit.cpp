@@ -870,7 +870,8 @@ bool OutfitProject::PrepareRefineMesh(NiShape* shape,
 									  const Mesh::WeldVertsType& weldVerts,
 									  const bool noCurveOffset,
 									  std::vector<Edge>* badEdges,
-									  const std::function<bool(const Edge&)>& splitEdge) {
+									  const std::function<bool(const Edge&)>& splitEdge,
+									  std::vector<Edge>* parentEdges) {
 	// Get vertex coordinates and triangle data
 	size_t nverts = pincs.size();
 	const std::vector<Vector3>* verts = workNif.GetVertsForShape(shape);
@@ -1041,6 +1042,11 @@ bool OutfitProject::PrepareRefineMesh(NiShape* shape,
 		bool welded = hasre && (redge.p1 != edge.p2 || redge.p2 != edge.p1);
 
 		// Create entry for new vertex and (if welded) new welded vertex
+		if (parentEdges) {
+			parentEdges->push_back(edge);
+			if (welded)
+				parentEdges->push_back(redge);
+		}
 		uss.addVerts.emplace_back();
 		uss.addVerts.back().index = newvi++;
 		if (welded) {

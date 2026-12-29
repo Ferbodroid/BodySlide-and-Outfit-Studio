@@ -892,6 +892,93 @@ std::vector<Vector3> FollowDeltas(const std::vector<Vector3>& bodyVerts,
 	return deltas;
 }
 
+std::vector<Vector3> PatchLift(const std::vector<Vector3>& body,
+                               const std::vector<Triangle>& triangles,
+                               std::vector<Vector3> normals,
+                               const std::vector<Vector3>& deltas,
+                               const std::vector<float>& support,
+                               float width, float fade, float clearance, float weldDistance) {
+    const size_t count = body.size();
+    if (normals.size() != count || deltas.size() != count || support.size() != count || width <= 0 || fade <= 0)
+        return {};
+
+    const auto topology = BuildTopology(body, triangles, weldDistance);
+    std::vector<int> active;
+    for (size_t i = 0; i < count; ++i)
+        if (support[i] > 0)
+            active.push_back(static_cast<int>(i));
+    AverageWelds(topology, active, normals);
+    std::vector<float> depth(count);
+    std::vector<int> seeds;
+    for (int i : active) {
+        normals[i].Normalize();
+        const float inward = -deltas[i].dot(normals[i]);
+        if (inward > 1e-5f && inward + clearance > 0) {
+            depth[i] = inward + clearance;
+            seeds.push_back(i);
+        }
+    }
+    if (seeds.empty())
+        return {};
+
+    // Follow edges across UV seams, never across the gap to a nearby limb.
+    // Process deeper dents first. A shallower source with less remaining reach
+    // cannot improve any point already reached by a stronger one.
+    std::sort(seeds.begin(), seeds.end(), [&](int a, int b) { return depth[a] > depth[b]; });
+    std::vector<float> distance(count, FLT_MAX), height(count);
+    using Entry = std::pair<float, int>;
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> queue;
+    for (int seed : seeds) {
+        if (distance[seed] == 0)
+            continue;
+        distance[seed] = 0;
+        queue.push({0, seed});
+        while (!queue.empty()) {
+            const auto entry = queue.top();
+            queue.pop();
+            const float d = entry.first;
+            const int i = entry.second;
+            if (d > distance[i])
+                continue;
+            height[i] = std::max(height[i], depth[seed] * SmoothStep((width + fade - d) / fade));
+            auto visit = [&](int j, float next) {
+                if (support[j] > 0 && next < width + fade && next < distance[j]) {
+                    distance[j] = next;
+                    queue.push({next, j});
+                }
+            };
+            for (int j : topology.neighbors[i])
+                visit(j, d + body[i].DistanceTo(body[j]));
+            if (topology.weldOf[i] >= 0)
+                for (int j : topology.welds[topology.weldOf[i]])
+                    visit(j, d);
+        }
+    }
+    // Ease into locked boundaries (e.g. the armpit) without spreading to
+    // another region. The measured minimum below still protects the groove.
+    std::vector<float> blend(count);
+    for (int i : active)
+        blend[i] = 1;
+    auto next = blend;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i : active) {
+            const auto& neighbors = topology.neighbors[i];
+            if (neighbors.empty())
+                continue;
+            float sum = 0;
+            for (int j : neighbors)
+                sum += blend[j];
+            next[i] = .5f * (blend[i] + sum / static_cast<float>(neighbors.size()));
+        }
+        AverageWelds(topology, active, next);
+        blend.swap(next);
+    }
+    std::vector<Vector3> lift(count);
+    for (int i : active)
+        lift[i] = normals[i] * std::max(depth[i], height[i] * support[i] * blend[i]);
+    return lift;
+}
+
 void FitCuff(const std::vector<Vector3>& body,
              const std::vector<Triangle>& bodyTris,
              const std::vector<Vector3>& bulge,

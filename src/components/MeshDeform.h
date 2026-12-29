@@ -48,6 +48,10 @@ struct ContactMorphOptions {
 	float bulgeWidth = 1.2f;	   // Distance from the edge to the top of the swell, which fades out after it
 	int smoothing = 5;			   // Passes that smooth the result
 	float weldDistance = 1e-4f;	   // Copies of a vertex along split seams closer than this move together
+	bool compensatePatch = false; // Lift the patch and its followers together
+	float extraLift = 0.0f;        // Signed adjustment to the measured lift, in NIF units
+	bool affectBody = false;      // Include the reference in the skin patch slider
+	float bodyGap = 0.05f;        // Inward distance from the patch at full strength
 };
 
 struct ContactMorph {
@@ -100,6 +104,14 @@ std::vector<nifly::Vector3> SampleContactDeltas(const std::vector<nifly::Vector3
                                                const std::vector<nifly::Vector3>& deltas,
                                                const std::vector<nifly::Vector3>& points,
                                                float radius);
+
+// Extend the measured depth over the adjacent bulge so lifting the patch preserves its relief.
+std::vector<nifly::Vector3> PatchLift(const std::vector<nifly::Vector3>& body,
+                                     const std::vector<nifly::Triangle>& triangles,
+                                     std::vector<nifly::Vector3> normals,
+                                     const std::vector<nifly::Vector3>& deltas,
+                                     const std::vector<float>& support,
+                                     float width, float fade, float clearance, float weldDistance);
 
 // Fit a sleeve or stocking over the unsqueezed limb and its visible bulge.
 // Use the same clearance when the skin is exported separately.

@@ -281,9 +281,37 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto useLattice = [&]() { return static_cast<SqueezeArea>(area->GetSelection()) == SqueezeArea::Lattice; };
 
     auto* patch = new wxCheckBox(&dlg, wxID_ANY, _("Generate skin patch"));
-    patch->SetToolTip(_("Preview uses the reference mesh. Create Slider subdivides the separate patch once. "
-                        "Lattice applies squeeze and bulge. Other modes apply only the bulge. Checked outfit shapes still move."));
-    layout->Add(patch, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    patch->SetToolTip(_("Create Slider subdivides the skin patch once. Lattice, compensation and body following "
+                        "keep the full squeeze. Other patches apply only the bulge."));
+    auto* previewBody = new wxCheckBox(&dlg, wxID_ANY, _("Preview body"));
+    previewBody->Disable();
+    previewBody->SetToolTip(_("Show the underlying reference instead of the patch preview. The heatmap always shows the original pressure."));
+    auto* patchRow = new wxBoxSizer(wxHORIZONTAL);
+    patchRow->Add(patch, 0, wxRIGHT, 10);
+    patchRow->Add(previewBody);
+    layout->Add(patchRow, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+
+    auto* patchFields = new wxFlexGridSizer(3, 5, 10);
+    patchFields->AddGrowableCol(2);
+    auto patchField = [&](wxCheckBox* check, const wxString& label, double value, double minimum) {
+        patchFields->Add(check, 0, wxALIGN_CENTER_VERTICAL);
+        patchFields->Add(new wxStaticText(&dlg, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL);
+        auto* spin = new wxSpinCtrlDouble(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, minimum, 10, value, .01);
+        spin->SetDigits(2);
+        spin->Disable();
+        patchFields->Add(spin, 0, wxEXPAND);
+        return spin;
+    };
+    auto* compensate = new wxCheckBox(&dlg, wxID_ANY, _("Compensate squeeze"));
+    auto* extraLift = patchField(compensate, _("Extra lift"), options.extraLift, -10);
+    compensate->SetToolTip(_("Lift the groove, bulge and checked followers together to clear the original body."));
+    extraLift->SetToolTip(_("Add to the automatic lift in NIF units. Negative values reduce it. Zero uses the measured depth."));
+    auto* affectBody = new wxCheckBox(&dlg, wxID_ANY, _("Affect original body"));
+    auto* bodyGap = patchField(affectBody, _("Body gap"), options.bodyGap, 0);
+    affectBody->SetToolTip(_("Move the original body inward only where it would poke through the patch or leave too little gap."));
+    bodyGap->SetToolTip(_("Inward gap in NIF units at full strength. The body recedes further where its triangles span a crease."));
+    layout->Add(patchFields, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
+    layout->Hide(patchFields);
     auto* display = new wxBoxSizer(wxHORIZONTAL);
     auto* automatic = new wxCheckBox(&dlg, wxID_ANY, _("Auto preview"));
     auto* heatmap = new wxCheckBox(&dlg, wxID_ANY, _("Heatmap (red in, green out)"));
@@ -314,7 +342,12 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     reset->Disable();
     const wxString originalNote = note->GetLabel();
     auto updateNote = [&]() {
-        note->SetLabel(patch->IsChecked() ? _("The original reference stays unchanged.\nSave the accessory without the full reference.") : originalNote);
+        if (!patch->IsChecked())
+            note->SetLabel(originalNote);
+        else if (affectBody->IsChecked())
+            note->SetLabel(_("The reference recedes only where needed.\nSave the reference with the outfit to include its movement."));
+        else
+            note->SetLabel(_("The original reference stays unchanged.\nSave the accessory without the full reference."));
         dlg.Layout();
     };
     auto state = std::make_unique<UndoStateProject>();
@@ -333,7 +366,10 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
                 placement[i] = static_cast<float>(cageSpins[i]->GetValue());
         return std::make_tuple(std::move(covers), std::move(followers), static_cast<SqueezeArea>(area->GetSelection()), patch->IsChecked(),
                                depth->GetValue(), width->GetValue(), bulge->GetValue(), bulgeWidth->GetValue(),
-                               contact->GetValue(), tent->GetValue(), radius->GetValue(), placement, useLattice() && mirrorX->IsChecked());
+                               contact->GetValue(), tent->GetValue(), radius->GetValue(), placement, useLattice() && mirrorX->IsChecked(),
+                               patch->IsChecked() && compensate->IsChecked(), patch->IsChecked() && affectBody->IsChecked(),
+                               patch->IsChecked() && compensate->IsChecked() ? extraLift->GetValue() : 0.0,
+                               patch->IsChecked() && affectBody->IsChecked() ? bodyGap->GetValue() : 0.0);
     };
     auto last = settings();
     std::optional<OpResult> prepared;
@@ -387,7 +423,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             return false;
         if (!prepared || !unchanged) {
             last = std::move(next);
-            const auto& [covers, followers, mode, makePatch, d, w, b, bw, dist, gap, smoothing, placement, mirrored] = last;
+            const auto& [covers, followers, mode, makePatch, d, w, b, bw, dist, gap, smoothing, placement, mirrored,
+                         liftPatch, moveBody, lift, gapUnderPatch] = last;
             if (mode == SqueezeArea::Lattice) {
                 cage.mirrorX = mirrored;
                 cage.expansion = placement[0];
@@ -398,6 +435,10 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
                     cage.scale[i] = placement[8 + i];
                 }
             }
+            options.compensatePatch = liftPatch;
+            options.affectBody = moveBody;
+            options.extraLift = static_cast<float>(lift);
+            options.bodyGap = static_cast<float>(gapUnderPatch);
             options.depth = static_cast<float>(d);
             options.depthWidth = static_cast<float>(w);
             options.bulge = static_cast<float>(b);
@@ -426,9 +467,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         }
         return prepared->ok;
     };
-    auto showPreview = [&](bool autoUpdate) {
-        if (!prepare(autoUpdate))
-            return;
+    auto displayPreview = [&]() {
         PreviewShapes previous;
         previous.swap(shown);
         for (const auto& change : state->usss) {
@@ -442,7 +481,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
                 project->GetMorphedVerts(item.shape, item.original);
             }
             auto verts = item.original;
-            for (const auto& diff : change.restDiffs)
+            const bool showBody = item.shape == body && previewBody->IsChecked() && options.affectBody;
+            for (const auto& diff : showBody ? plan.bodyDiffs : change.restDiffs)
                 verts[diff.first] += diff.second;
             glView->UpdateMeshVertices(name, &verts, false, true, false);
         }
@@ -457,13 +497,21 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         glView->Render();
         reset->Enable();
     };
+    auto showPreview = [&](bool autoUpdate) {
+        if (prepare(autoUpdate))
+            displayPreview();
+    };
+    previewBody->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
+        if (!shown.empty())
+            displayPreview();
+    });
     // Typing and spinning can both report the same edit. Wait for a short
     // pause, then compare the actual settings before starting a solve.
     auto changed = [&](wxCommandEvent&) {
         if (automatic->IsChecked())
             timer.StartOnce(180);
     };
-    std::vector<wxSpinCtrlDouble*> spins{depth, width, bulge, bulgeWidth, contact, tent, radius};
+    std::vector<wxSpinCtrlDouble*> spins{depth, width, bulge, bulgeWidth, contact, tent, radius, extraLift, bodyGap};
     spins.insert(spins.end(), cageSpins.begin(), cageSpins.end());
     for (auto* spin : spins) {
         spin->Bind(wxEVT_TEXT, changed);
@@ -487,18 +535,31 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             glView->Render();
         }
     });
-    patch->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent& event) {
+    auto patchChanged = [&](wxCommandEvent& event) {
+        extraLift->Enable(compensate->IsChecked());
+        bodyGap->Enable(affectBody->IsChecked());
+        const bool showBody = patch->IsChecked() && affectBody->IsChecked();
+        previewBody->Enable(showBody);
+        if (!showBody)
+            previewBody->SetValue(false);
         if (!automatic->IsChecked())
             restore();
         updateNote();
         changed(event);
+    };
+    compensate->Bind(wxEVT_CHECKBOX, patchChanged);
+    affectBody->Bind(wxEVT_CHECKBOX, patchChanged);
+    patch->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent& event) {
+        layout->Show(patchFields, patch->IsChecked());
+        layout->SetSizeHints(&dlg);
+        patchChanged(event);
     });
     automatic->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) { timer.Stop(); });
     dlg.Bind(wxEVT_TIMER, [&](wxTimerEvent&) {
         if (!automatic->IsChecked())
             return;
         for (auto* spin : spins) {
-            if (!spin->IsShown())
+            if (!spin->IsShown() || !spin->IsEnabled())
                 continue;
             double value;
             if (!spin->GetTextValue().ToDouble(&value) || !std::isfinite(value) || value < spin->GetMin() || value > spin->GetMax())

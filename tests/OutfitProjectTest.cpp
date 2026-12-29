@@ -1,4 +1,5 @@
 #include "components/AddOnSliders.h"
+#include "components/ClippingFixer.h"
 #include "components/MaskOps.h"
 #include "components/MeshAnalysis.h"
 #include "components/SliderSetIndex.h"
@@ -947,18 +948,26 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     mask[1] = 0.5f;
     REQUIRE(MaskOps::SetMask(*mesh, mask));
     const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::OpenEdges, SqueezeArea::Unmasked, SqueezeArea::Lattice);
+    const bool checkMidpoint = area == SqueezeArea::Lattice && GENERATE(false, true);
+    const float radius = checkMidpoint ? 2.5f : 1.0f;
+    SqueezeLattice cage;
+    if (checkMidpoint) {
+        cage.expansion = .4f;
+        cage.falloff = 1.2f;
+    }
+    auto* lattice = checkMidpoint ? &cage : nullptr;
     UndoStateProject ordinary;
-    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 1.0f, ordinary, area).ok);
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, radius, ordinary, area, nullptr, lattice).ok);
     REQUIRE(ordinary.usss.size() == 2);
     const auto& expected = ordinary.usss[1].restDiffs;
     REQUIRE_FALSE(expected.empty());
     CHECK_FALSE(expected.count(0));
 
     SqueezePatch plan;
-    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {}, options, 1.0f, state, area, &plan).ok);
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {}, options, radius, state, area, &plan, lattice).ok);
     REQUIRE(state.usss.size() == 1);
     auto prepare = [&]() {
-        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt, f.skirt}, options, 1.0f, state, area, &plan);
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt, f.skirt}, options, radius, state, area, &plan, lattice);
     };
     REQUIRE(prepare().ok);
     REQUIRE(state.usss.size() == 2);
@@ -1070,6 +1079,25 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
         CHECK(*saved == *source);
     }
 
+    if (checkMidpoint) {
+        // The saved midpoint must follow the curved pressure profile even
+        // though the idle vertex and the other sliders are linear.
+        const Vector3 midpoint = (body[59] + body[60]) * .5f;
+        const auto detail = plan.detail.at(nifly::Edge(59, 60));
+        const auto& skin = ordinary.usss.front().restDiffs;
+        const auto linear = (skin.at(59) + skin.at(60)) * .5f;
+        REQUIRE(detail.length() > 1e-4f);
+        const auto* verts = loaded.GetWorkNif()->GetVertsForShape(patch);
+        REQUIRE(verts);
+        const auto it = std::find_if(verts->begin() + kept, verts->end(), [&](const auto& v) {
+            return v.x == midpoint.x && v.y == midpoint.y;
+        });
+        REQUIRE(it != verts->end());
+        auto* saved = loaded.GetDiffSet(loaded.activeSet["Press"], patch);
+        REQUIRE(saved);
+        CHECK(saved->at(static_cast<uint16_t>(it - verts->begin())).DistanceTo(linear + detail) < 1e-6f);
+    }
+
     options.bulge = 0;
     if (area == SqueezeArea::Lattice) {
         REQUIRE(prepare().ok);
@@ -1080,6 +1108,58 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
         CHECK_FALSE(prepare().ok);
         CHECK(state.usss.empty());
     }
+}
+
+TEST_CASE("A coarse reference recedes under a subdivided squeeze patch only where needed", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(.1f);
+    auto* nif = f.project.GetWorkNif();
+    std::vector<Vector3> garment, body;
+    nif->GetVertsForShape(f.skirt, garment);
+    nif->GetVertsForShape(f.body, body);
+    for (auto& p : garment)
+        p.x = 4 + .2f * p.x;
+    nif->SetVertsForShape(f.skirt, garment);
+    f.host.BuildMeshes();
+
+    UndoStateProject state;
+    SqueezePatch patch;
+    SqueezeLattice cage;
+    cage.expansion = .5f;
+    cage.falloff = 2.f;
+    MeshDeform::ContactMorphOptions options;
+    auto solve = [&]() {
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 2.5f, state, SqueezeArea::Lattice, &patch, &cage);
+    };
+    REQUIRE(solve().ok);
+    CHECK(patch.bodyDiffs.empty());
+    const auto skin = state.usss.front().restDiffs;
+    options.affectBody = true;
+    REQUIRE(solve().ok);
+    CHECK(state.usss.front().restDiffs == skin);
+    std::vector<Triangle> tris;
+    f.body->GetTriangles(tris);
+    const auto normal = ClippingFixer::OutwardVertexNormals(body, tris).at(60);
+    const auto first = patch.bodyDiffs.at(60);
+    options.bodyGap += .1f;
+    REQUIRE(solve().ok);
+    CHECK((patch.bodyDiffs.at(60) - first).dot(normal) == Catch::Approx(-.1f));
+    for (const auto& entry : patch.bodyDiffs)
+        CHECK(entry.second.dot(normal) < 0);
+    const auto& detail = patch.detail.at(nifly::Edge(59, 60));
+    const float midpoint = ((skin.at(59) + skin.at(60)) * .5f + detail).dot(normal) - .01f;
+    CHECK((patch.bodyDiffs.at(59) + patch.bodyDiffs.at(60)).dot(normal) * .5f <= midpoint - options.bodyGap + 1e-5f);
+
+    REQUIRE(f.ops.CreateSqueezePatch(state, patch, "Press", {f.skirt}).ok);
+    std::vector<Vector3> moved, restored;
+    f.project.GetMorphedVerts(f.body, moved);
+    CHECK(moved[60].z == Catch::Approx(patch.bodyDiffs.at(60).z));
+    CHECK(moved.front() == body.front());
+    f.ops.ApplySqueezePatch(state, true);
+    f.project.GetMorphedVerts(f.body, restored);
+    CHECK(restored == body);
+    f.ops.ApplySqueezePatch(state, false);
+    f.project.GetMorphedVerts(f.body, restored);
+    CHECK(restored == moved);
 }
 
 TEST_CASE("Breast squeeze requires reference weights and respects the edit mask", "[OutfitProject][Squeeze]") {
@@ -1293,12 +1373,44 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
     CHECK(state.usss.back().restDiffs == outfit);
     CHECK(std::none_of(patch.keep.begin() + second, patch.keep.end(), [](bool keep) { return keep; }));
 
+    options.compensatePatch = true;
+    REQUIRE(preview(nullptr).ok);
+    CHECK(state.usss.at(0).restDiffs == skin);
+    CHECK(state.usss.at(1).restDiffs == outfit);
+    REQUIRE(preview(&patch).ok);
+    REQUIRE(state.usss.size() == 2);
+    const auto& lifted = state.usss.front().restDiffs;
+    const float bottom = lifted.at(12 * 32).x;
+    const float rise = bottom - inward;
+    CHECK(bottom > .01f); // Clear the idle patch inset.
+    CHECK(lifted.at(17 * 32).x - bottom == Catch::Approx(outward - inward).margin(.01));
+    CHECK(state.usss.back().restDiffs.at(2 * 32).x - outfit.at(2 * 32).x == Catch::Approx(rise).margin(.01));
+    CHECK(patch.pressure.at(12 * 32) == Catch::Approx(inward).margin(.001));
+    CHECK(std::none_of(patch.keep.begin() + second, patch.keep.end(), [](bool keep) { return keep; }));
+
+    options.extraLift = .15f;
+    REQUIRE(preview(&patch).ok);
+    CHECK(state.usss.front().restDiffs.at(12 * 32).x == Catch::Approx(bottom + .15f).margin(.001));
+    // Measure on the outer side, away from the second limb's clearance constraint.
+    const auto outer = 2 * 32 + 16;
+    CHECK(outfit.at(outer).x - state.usss.back().restDiffs.at(outer).x == Catch::Approx(rise + .15f).margin(.01));
+    options.affectBody = true;
+    REQUIRE(preview(&patch).ok);
+    CHECK_FALSE(patch.bodyDiffs.count(12 * 32));
+    CHECK_FALSE(patch.bodyDiffs.count(17 * 32));
+    options.affectBody = false;
+    options.extraLift = 0;
+
     auto* mesh = f.host.GetShapeMesh("Limbs");
     REQUIRE(mesh);
     std::vector<float> mask(mesh->nVerts);
     mask[12 * 32] = .5f;
     mask[17 * 32] = 1;
     REQUIRE(MaskOps::SetMask(*mesh, mask));
+    REQUIRE(preview(&patch).ok);
+    CHECK_FALSE(state.usss.at(0).restDiffs.count(17 * 32));
+    CHECK(state.usss.at(0).restDiffs.at(12 * 32).x == Catch::Approx(.5f * bottom).margin(.001));
+    options.compensatePatch = false;
     REQUIRE(preview(&patch).ok);
     CHECK(patch.pressure.at(12 * 32) == Catch::Approx(.5f * inward).margin(.001));
     CHECK(patch.pressure.at(17 * 32) == 0);
