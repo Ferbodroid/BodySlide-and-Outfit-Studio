@@ -86,7 +86,7 @@ struct SqueezeLattice {
 
 struct SqueezePatch {
     std::vector<bool> keep;
-    bool refine = false;
+    bool smoothOriginals = false; // Cuffs also round the original vertices of the bulge.
     // Signed movement for the heatmap, including pressure hidden by bulge-only patches.
     std::vector<float> pressure;
 };

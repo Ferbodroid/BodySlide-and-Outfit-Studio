@@ -1425,7 +1425,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             }
         }
         skinPatch->keep = std::move(keep);
-        skinPatch->refine = !limb.empty();
+        skinPatch->smoothOriginals = cuffs;
     }
     if (edit.usss.empty())
         return OpResult::Fail("No reference vertices moved. Check the mask and depth.");
@@ -1477,23 +1477,41 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     return {};
 }
 
-// Refine only the cropped cuff. Keep the coarse patch if the NIF cannot
-// accommodate the split or the source has non-manifold edges.
-static void RefineSqueezePatch(OutfitProject& project, NiShape* patch, const std::string& sliderName, std::vector<float>& mask) {
+// Subdivide the cropped patch once. A shared edge adds one midpoint, a split UV seam adds one per copy.
+static void RefineSqueezePatch(OutfitProject& project, NiShape* patch, const std::string& sliderName,
+                               std::vector<float>& mask, bool smoothOriginals) {
     auto* nif = project.GetWorkNif();
+    const size_t originalCount = patch->GetNumVertices();
     const size_t faces = patch->GetNumTriangles();
-    if (patch->GetNumVertices() + 3 * faces > nif->GetVertexLimit() || 4 * faces > nif->GetTriangleLimit())
-        return;
-
     auto mesh = Mesh::CreateFromShape(nif, patch->name.get());
-    if (!mesh)
+    if (!mesh || !faces) {
+        wxLogWarning("Could not subdivide skin patch '%s': missing mesh data.", patch->name.get());
         return;
+    }
+
+    // Check before PrepareRefineMesh assigns 16-bit indices. Count edges only near the limit.
+    bool fits = 4 * faces <= nif->GetTriangleLimit();
+    if (fits && originalCount + 3 * faces > nif->GetVertexLimit()) {
+        std::set<std::pair<uint16_t, uint16_t>> edges;
+        for (int i = 0; i < mesh->nTris; ++i)
+            for (int k = 0; k < 3; ++k) {
+                const auto e = mesh->tris[i].GetEdge(k);
+                edges.emplace(std::min(e.p1, e.p2), std::max(e.p1, e.p2));
+            }
+        fits = originalCount + edges.size() <= nif->GetVertexLimit();
+    }
+    if (!fits) {
+        wxLogWarning("Kept skin patch '%s' unsubdivided to stay within the NIF limits.", patch->name.get());
+        return;
+    }
     mesh->CalcWeldVerts();
     std::vector<bool> all(patch->GetNumVertices(), true);
     UndoStateShape refine;
     // Flat midpoints stay below the idle body as its sliders change.
-    if (!project.PrepareRefineMesh(patch, refine, all, mesh->weldVerts, true))
+    if (!project.PrepareRefineMesh(patch, refine, all, mesh->weldVerts, true)) {
+        wxLogWarning("Could not subdivide skin patch '%s'. Check for non-manifold or misoriented edges.", patch->name.get());
         return;
+    }
 
     // Two valid endpoints can have more distinct bones together than the
     // game allows at their midpoint. Leave original body weights alone.
@@ -1511,8 +1529,8 @@ static void RefineSqueezePatch(OutfitProject& project, NiShape* patch, const std
     }
     project.ApplyShapeMeshUndo(patch, mask, refine, false);
 
-    // Round the bulge on the finer mesh without moving masked vertices or
-    // the stationary border. Only the new slider receives this pass.
+    // Round new midpoints without changing the solved motion at the original
+    // vertices. Cuffs retain their full smoothing pass. Zero deltas stay fixed.
     auto* press = project.GetDiffSet(project.activeSet[sliderName], patch);
     if (!press || press->empty())
         return;
@@ -1531,8 +1549,8 @@ static void RefineSqueezePatch(OutfitProject& project, NiShape* patch, const std
     TargetDataDiffs result;
     for (const auto& [i, delta] : *press) {
         if (!delta.IsZero(true)) {
-            result[i] = smooth[i];
-            moved[i] += smooth[i];
+            result[i] = smoothOriginals || i >= originalCount ? smooth[i] : delta;
+            moved[i] += result[i];
         }
     }
     if (!MeshAnalysis::CountFlippedTriangles(verts, moved, tris))
@@ -1611,8 +1629,7 @@ OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const Sq
     std::vector<float> mask;
     project.ApplyShapeMeshUndo(patch, mask, trim, false);
 
-    if (plan.refine)
-        RefineSqueezePatch(project, patch, sliderName, mask);
+    RefineSqueezePatch(project, patch, sliderName, mask, plan.smoothOriginals);
     project.SliderValue(sliderName) = 1.0f;
     if (!slot.empty())
         nif->SetShapePartitions(patch, slot, std::vector<int>(patch->GetNumTriangles(), 0));

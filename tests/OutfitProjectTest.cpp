@@ -946,7 +946,7 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     mask[0] = 1.0f;
     mask[1] = 0.5f;
     REQUIRE(MaskOps::SetMask(*mesh, mask));
-    const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::Lattice);
+    const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::OpenEdges, SqueezeArea::Unmasked, SqueezeArea::Lattice);
     UndoStateProject ordinary;
     REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 1.0f, ordinary, area).ok);
     REQUIRE(ordinary.usss.size() == 2);
@@ -965,9 +965,13 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     CHECK(state.usss[1].restDiffs == expected);
     REQUIRE(nif->GetShapes().size() == 2);
     CHECK_FALSE(f.ops.CreateSqueezePatch(state, plan, "Grow", {f.skirt}).ok);
-    REQUIRE_FALSE(plan.refine);
-    if (area == SqueezeArea::Surface)
-        plan.refine = GENERATE(false, true);
+    // Exercise the actual patch plan. Each retained triangle must split into four.
+    std::vector<Triangle> sourceFaces;
+    f.body->GetTriangles(sourceFaces);
+    const auto keptFaces = std::count_if(sourceFaces.begin(), sourceFaces.end(), [&](const Triangle& t) {
+        return plan.keep[t.p1] && plan.keep[t.p2] && plan.keep[t.p3];
+    });
+    REQUIRE(keptFaces > 0);
     const auto kept = static_cast<size_t>(std::count(plan.keep.begin(), plan.keep.end(), true));
     REQUIRE(f.ops.CreateSqueezePatch(state, plan, "Press", {f.skirt}).ok);
     auto check = [&]() {
@@ -982,14 +986,14 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
             CHECK(follower->at(i).DistanceTo(delta) < 1e-6f);
         auto patch = nif->FindBlockByName<NiShape>("Press Skin");
         REQUIRE(patch);
-        if (plan.refine)
-            REQUIRE(patch->GetNumVertices() > kept);
-        else
-            REQUIRE(patch->GetNumVertices() == kept);
+        REQUIRE(patch->GetNumVertices() > kept);
+        REQUIRE(patch->GetNumTriangles() == 4 * keptFaces);
         auto* press = f.project.GetDiffSet(f.project.activeSet["Press"], patch);
         auto* grow = f.project.GetDiffSet(f.project.activeSet["Grow"], patch);
         REQUIRE(press);
-        REQUIRE_FALSE(press->empty());
+        CHECK(std::any_of(press->begin(), press->end(), [&](const auto& entry) {
+            return entry.first >= kept && !entry.second.IsZero(true);
+        }));
         REQUIRE(grow);
         REQUIRE(grow->size() == patch->GetNumVertices());
         std::vector<Vector3> verts;
@@ -1043,6 +1047,8 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     REQUIRE(loaded.ReloadReferenceShape() == 0);
     auto* patch = loaded.GetWorkNif()->FindBlockByName<NiShape>("Press Skin");
     REQUIRE(patch);
+    CHECK(patch->GetNumVertices() > kept);
+    CHECK(patch->GetNumTriangles() == 4 * keptFaces);
     CHECK_FALSE(loaded.IsValidShape("Body"));
     auto* skirt = loaded.GetWorkNif()->FindBlockByName<NiShape>("Skirt");
     REQUIRE(skirt);

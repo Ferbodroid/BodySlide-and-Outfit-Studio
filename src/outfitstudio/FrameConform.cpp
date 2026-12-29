@@ -281,7 +281,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto useLattice = [&]() { return static_cast<SqueezeArea>(area->GetSelection()) == SqueezeArea::Lattice; };
 
     auto* patch = new wxCheckBox(&dlg, wxID_ANY, _("Generate skin patch"));
-    patch->SetToolTip(_("Lattice applies both squeeze and bulge to a separate patch. Other modes apply only the bulge. Checked outfit shapes still move."));
+    patch->SetToolTip(_("Preview uses the reference mesh. Create Slider subdivides the separate patch once. "
+                        "Lattice applies squeeze and bulge. Other modes apply only the bulge. Checked outfit shapes still move."));
     layout->Add(patch, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
     auto* display = new wxBoxSizer(wxHORIZONTAL);
     auto* automatic = new wxCheckBox(&dlg, wxID_ANY, _("Auto preview"));
