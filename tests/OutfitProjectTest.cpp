@@ -919,6 +919,58 @@ TEST_CASE("Squeeze respects shape transforms, masks and missing contact", "[Outf
     CHECK_FALSE(f.ops.PrepareSqueeze({f.body}, {}, options, 2.5f, state).ok);
 }
 
+// Exercise all four correction combinations with the same contact field.
+static void CheckPatchOptions(ProjectFixture& f, NiShape* shape, SqueezeArea area) {
+    MeshDeform::ContactMorphOptions options;
+    options.depth = .65f;
+    options.upperBulge = .7f;
+    options.lowerBulge = .4f;
+    options.extraLift = .12f;
+    options.bodyGap = .08f;
+    UndoStateProject state;
+    SqueezePatch plan;
+    auto solve = [&](SqueezePatch* patch) {
+        auto result = f.ops.PrepareSqueeze({shape}, {shape}, options, 1.5f, state, area, patch);
+        INFO(result.error);
+        REQUIRE(result.ok);
+        REQUIRE(state.usss.size() == 2);
+    };
+    solve(nullptr);
+    const auto ordinary = state.usss;
+    solve(&plan);
+    const auto heat = plan.heat;
+    REQUIRE(*std::min_element(heat.begin(), heat.end()) < 0);
+    const auto raw = plan.deltas;
+    const auto outfit = state.usss.back().restDiffs;
+    for (bool compensate : {false, true}) {
+        options.compensatePatch = compensate;
+        options.affectBody = false;
+        if (compensate) {
+            solve(&plan);
+            CHECK(plan.deltas != raw);
+            CHECK(state.usss.back().restDiffs != outfit);
+        }
+        CHECK(plan.bodyDiffs.empty());
+        const auto deltas = plan.deltas;
+        const auto follower = state.usss.back().restDiffs;
+        options.affectBody = true;
+        solve(&plan);
+        CHECK(plan.heat == heat);
+        CHECK(plan.deltas == deltas);
+        CHECK(state.usss.back().restDiffs == follower);
+        if (!compensate)
+            CHECK_FALSE(plan.bodyDiffs.empty());
+        const auto border = MeshAnalysis::NearOpenEdges(plan.positions, plan.triangles, 0, options.weldDistance);
+        for (size_t i = 0; i < border.size(); ++i)
+            if (border[i])
+                CHECK(plan.deltas[i].IsZero());
+    }
+    // Switching patch generation off must ignore even enabled correction settings.
+    solve(nullptr);
+    CHECK(state.usss.front().restDiffs == ordinary.front().restDiffs);
+    CHECK(state.usss.back().restDiffs == ordinary.back().restDiffs);
+}
+
 TEST_CASE("A squeeze skin patch retains the reference data and saves without the body", "[OutfitProject][Squeeze]") {
     ProjectFixture f(0.1f);
     TempFolder folder;
@@ -939,8 +991,7 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     UndoStateProject state;
     MeshDeform::ContactMorphOptions options;
     options.bulgeWidth = 0.7f;
-    // The patch changes the destination of the skin edit only. Check the
-    // same partially masked follower in preview, on the slider and on disk.
+    // Check the partially masked follower in preview, on the slider and on disk.
     auto* mesh = f.host.GetShapeMesh("Skirt");
     REQUIRE(mesh);
     std::vector<float> mask(mesh->nVerts);
@@ -956,12 +1007,12 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
         cage.falloff = 1.2f;
     }
     auto* lattice = checkMidpoint ? &cage : nullptr;
+    if (!checkMidpoint)
+        CheckPatchOptions(f, f.skirt, area);
     UndoStateProject ordinary;
     REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, radius, ordinary, area, nullptr, lattice).ok);
     REQUIRE(ordinary.usss.size() == 2);
-    const auto& expected = ordinary.usss[1].restDiffs;
-    REQUIRE_FALSE(expected.empty());
-    CHECK_FALSE(expected.count(0));
+    CHECK_FALSE(ordinary.usss[1].restDiffs.count(0));
 
     SqueezePatch plan;
     REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {}, options, radius, state, area, &plan, lattice).ok);
@@ -971,7 +1022,13 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     };
     REQUIRE(prepare().ok);
     REQUIRE(state.usss.size() == 2);
-    CHECK(state.usss[1].restDiffs == expected);
+    const auto expected = state.usss[1].restDiffs;
+    REQUIRE_FALSE(expected.empty());
+    CHECK_FALSE(expected.count(0));
+    const auto inherited = state.usss[0].restDiffs;
+    // Both the inherited skin samples and the follower now use the denser contact field.
+    CHECK(inherited != ordinary.usss[0].restDiffs);
+    CHECK(expected != ordinary.usss[1].restDiffs);
     REQUIRE(nif->GetShapes().size() == 2);
     CHECK_FALSE(f.ops.CreateSqueezePatch(state, plan, "Grow", {f.skirt}).ok);
     // Exercise the actual patch plan. Each retained triangle must split into four.
@@ -1018,7 +1075,7 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
                 const auto original = static_cast<size_t>(verts[i].y * 11 + verts[i].x);
                 REQUIRE(original < bodyUVs.size());
                 if (!border[i]) {
-                    const auto& skin = ordinary.usss.front().restDiffs;
+                    const auto& skin = inherited;
                     CHECK(press->count(i) == skin.count(original));
                     if (skin.count(original))
                         CHECK(press->at(i).DistanceTo(skin.at(original)) < 1e-6f);
@@ -1086,8 +1143,7 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
         const auto mid = std::find_if(plan.parents.begin(), plan.parents.end(), [](const auto& e) { return e.p1 == 59 && e.p2 == 60; });
         REQUIRE(mid != plan.parents.end());
         const auto delta = plan.deltas.at(mid - plan.parents.begin());
-        const auto& skin = ordinary.usss.front().restDiffs;
-        const auto linear = (skin.at(59) + skin.at(60)) * .5f;
+        const auto linear = (inherited.at(59) + inherited.at(60)) * .5f;
         REQUIRE(delta.DistanceTo(linear) > 1e-4f);
         const auto* verts = loaded.GetWorkNif()->GetVertsForShape(patch);
         REQUIRE(verts);
@@ -1113,6 +1169,40 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     CHECK(state.usss[0].restDiffs == squeeze);
     CHECK(state.usss[1].restDiffs == follower);
     CHECK(plan.deltas == details);
+}
+
+TEST_CASE("A narrow strap can press between the original reference vertices", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(.1f);
+    auto* nif = f.project.GetWorkNif();
+    auto strap = *nif->GetVertsForShape(f.skirt);
+    for (auto& p : strap)
+        p.x = 4.45f + .01f * p.x;
+    nif->SetVertsForShape(f.skirt, strap);
+    f.host.BuildMeshes();
+
+    MeshDeform::ContactMorphOptions options;
+    options.contactDistance = .16f;
+    options.tentDistance = 0;
+    options.depthWidth = .3f;
+    options.depth = .25f;
+    options.bulge = 0;
+    options.smoothing = 0;
+    options.affectBody = true;
+    UndoStateProject state;
+    SqueezePatch plan;
+    auto solve = [&](SqueezePatch* patch) {
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, .4f, state, SqueezeArea::Surface, patch);
+    };
+    CHECK_FALSE(solve(nullptr).ok);
+    REQUIRE(solve(&plan).ok);
+    REQUIRE(state.usss.size() == 2);
+    CHECK(state.usss.front().restDiffs.empty());
+    CHECK_FALSE(state.usss.back().restDiffs.empty());
+    const auto mid = std::find_if(plan.parents.begin(), plan.parents.end(), [](const auto& e) { return e.p1 == 59 && e.p2 == 60; });
+    REQUIRE(mid != plan.parents.end());
+    CHECK(plan.heat.at(mid - plan.parents.begin()) < -.1f);
+    CHECK(plan.bodyDiffs.count(59));
+    CHECK(plan.bodyDiffs.count(60));
 }
 
 TEST_CASE("Several squeeze patches retain their own names, geometry and slider data", "[OutfitProject][Squeeze]") {
@@ -1288,6 +1378,7 @@ TEST_CASE("Breast squeeze requires reference weights and respects the edit mask"
     const auto skin = state.usss.front().restDiffs;
     const auto outfit = state.usss.back().restDiffs;
     const auto detail = plan.deltas;
+    CheckPatchOptions(f, f.skirt, SqueezeArea::Breasts);
     CHECK(plan.pressure.at(61) < 0);
     options.affectBody = true;
     REQUIRE(patch().ok);
@@ -1468,6 +1559,18 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
     auto* band = nif->CreateShapeFromData("Band", &vertices, &triangles, nullptr);
     f.host.BuildMeshes();
 
+    SECTION("Automatic cuffs evaluate the same rim on the subdivided patch") {
+        f.project.CreateSkinning(limbs);
+        std::unordered_map<uint16_t, float> upper, lower;
+        for (uint16_t i = 0; i < second; ++i)
+            (i < 4 * 32 ? lower : upper)[i] = 1.f;
+        f.project.AddCustomBoneRef("L Thigh", "", nifly::MatTransform());
+        f.project.AddCustomBoneRef("L Calf", "", nifly::MatTransform());
+        f.project.GetWorkAnim()->SetWeights("Limbs", "L Thigh", upper);
+        f.project.GetWorkAnim()->SetWeights("Limbs", "L Calf", lower);
+        CheckPatchOptions(f, band, SqueezeArea::Cuffs);
+    }
+
     SqueezeLattice cage;
     SqueezePatch patch;
     UndoStateProject state;
@@ -1486,24 +1589,27 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
     for (const auto& diff : skin)
         CHECK(static_cast<size_t>(diff.first) < second);
     const auto outfit = state.usss.back().restDiffs;
-    const float inward = skin.at(12 * 32).x;
-    const float outward = skin.at(17 * 32).x;
     REQUIRE(preview(&patch).ok);
     REQUIRE(patch.pressure.size() == limbs->GetNumVertices());
+    REQUIRE(state.usss.size() == 2);
+    const auto fine = state.usss.front().restDiffs;
+    const auto follower = state.usss.back().restDiffs;
+    const float inward = fine.at(12 * 32).x;
+    const float outward = fine.at(17 * 32).x;
+    CHECK(inward < 0);
+    CHECK(outward > 0);
     CHECK(patch.pressure[12 * 32] == Catch::Approx(inward).margin(.001));
     CHECK(patch.pressure[17 * 32] == Catch::Approx(outward).margin(.001));
-    REQUIRE(state.usss.size() == 2);
-    CHECK(state.usss.front().restDiffs == skin);
     CHECK(patch.keep.at(12 * 32));
-    CHECK(state.usss.back().restDiffs == outfit);
+    CHECK(follower.at(2 * 32).x < 0);
     CHECK(std::none_of(patch.keep.begin() + second, patch.keep.end(), [](bool keep) { return keep; }));
 
     // Scaling one shoulder of the bracelet leaves the opposite shoulder and groove intact.
     options.upperBulge = .6f;
     REQUIRE(preview(&patch).ok);
     CHECK(patch.pressure[17 * 32] == Catch::Approx(.6f * outward).margin(.001));
-    CHECK(patch.pressure[7 * 32] == Catch::Approx(skin.at(7 * 32).x).margin(.001));
-    CHECK(state.usss.front().restDiffs.at(12 * 32) == skin.at(12 * 32));
+    CHECK(patch.pressure[7 * 32] == Catch::Approx(fine.at(7 * 32).x).margin(.001));
+    CHECK(state.usss.front().restDiffs.at(12 * 32) == fine.at(12 * 32));
     options.upperBulge = 1;
     options.lowerBulge = 0;
     REQUIRE(preview(nullptr).ok);
@@ -1523,7 +1629,7 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
     const float rise = bottom - inward;
     CHECK(bottom > .01f); // Clear the idle patch inset.
     CHECK(lifted.at(17 * 32).x - bottom == Catch::Approx(outward - inward).margin(.01));
-    CHECK(state.usss.back().restDiffs.at(2 * 32).x - outfit.at(2 * 32).x == Catch::Approx(rise).margin(.01));
+    CHECK(state.usss.back().restDiffs.at(2 * 32).x - follower.at(2 * 32).x == Catch::Approx(rise).margin(.01));
     CHECK(patch.pressure.at(12 * 32) == Catch::Approx(inward).margin(.001));
     CHECK(std::none_of(patch.keep.begin() + second, patch.keep.end(), [](bool keep) { return keep; }));
 
@@ -1532,7 +1638,7 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
     CHECK(state.usss.front().restDiffs.at(12 * 32).x == Catch::Approx(bottom + .15f).margin(.001));
     // Measure on the outer side, away from the second limb's clearance constraint.
     const auto outer = 2 * 32 + 16;
-    CHECK(outfit.at(outer).x - state.usss.back().restDiffs.at(outer).x == Catch::Approx(rise + .15f).margin(.01));
+    CHECK(follower.at(outer).x - state.usss.back().restDiffs.at(outer).x == Catch::Approx(rise + .15f).margin(.01));
     options.affectBody = true;
     REQUIRE(preview(&patch).ok);
     CHECK_FALSE(patch.bodyDiffs.count(12 * 32));

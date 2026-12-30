@@ -78,6 +78,14 @@ ContactMorph MakeContactMorph(const std::vector<nifly::Vector3>& bodyVerts,
 							  const std::vector<float>* freedom,
 							  const ContactMorphOptions& options);
 
+// Optional subdivided evaluation surface. Locate anatomical landmarks on
+// the full reference first. Each sample belongs to one original edge (or vertex).
+struct ContactSurface {
+    const std::vector<nifly::Vector3>& points;
+    const std::vector<nifly::Triangle>& triangles;
+    const std::vector<nifly::Edge>& parents;
+};
+
 // Use breast skin weights and the rest mesh to locate each side. Contact and
 // redistribution use the active shape. Empty if neither side has usable contact.
 std::vector<nifly::Vector3> BreastDeltas(const std::vector<nifly::Vector3>& restBody,
@@ -86,7 +94,8 @@ std::vector<nifly::Vector3> BreastDeltas(const std::vector<nifly::Vector3>& rest
                                          const MeshAnalysis::BoneWeightMap& weights,
                                          const std::vector<nifly::Vector3>& cover,
                                          const std::vector<nifly::Triangle>& coverTris,
-                                         const ContactMorphOptions& options);
+                                         const ContactMorphOptions& options,
+                                         const ContactSurface* patch = nullptr);
 
 // Find the upper rim of a sleeve or stocking on the rest mesh. Evaluate its displacement
 // on the active shape, returning an empty vector when no complete, close-fitting rim is found.
@@ -97,7 +106,8 @@ std::vector<nifly::Vector3> CuffDeltas(const std::vector<nifly::Vector3>& restBo
                                        const std::vector<nifly::Vector3>& restCover,
                                        const std::vector<nifly::Vector3>& cover,
                                        const ContactMorphOptions& options,
-                                       std::vector<bool>* limb = nullptr);
+                                       std::vector<bool>* limb = nullptr,
+                                       const ContactSurface* patch = nullptr);
 
 struct BulgeSample {
 	nifly::Vector3 normal;

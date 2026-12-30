@@ -518,13 +518,28 @@ struct BreastRegion {
 };
 } // namespace
 
+static bool ValidSurface(const ContactSurface& patch, size_t count) {
+    if (patch.points.size() != patch.parents.size() || patch.triangles.empty())
+        return false;
+    for (auto edge : patch.parents)
+        if (edge.p1 >= count || edge.p2 >= count)
+            return false;
+    for (const auto& t : patch.triangles)
+        if (!ValidTriangle(t, patch.points.size()))
+            return false;
+    return true;
+}
+
 std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
                                   const std::vector<Vector3>& body,
                                   const std::vector<Triangle>& triangles,
                                   const MeshAnalysis::BoneWeightMap& weights,
                                   const std::vector<Vector3>& cover,
                                   const std::vector<Triangle>& coverTris,
-                                  const ContactMorphOptions& options) {
+                                  const ContactMorphOptions& options,
+                                  const ContactSurface* patch) {
+    if (patch && !ValidSurface(*patch, body.size()))
+        return {};
     if (restBody.size() != body.size() || body.empty() || triangles.empty() || weights.empty())
         return {};
     for (const auto* points : {&restBody, &body, &cover})
@@ -569,7 +584,10 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
     contact.depthWidth *= 0.5f * scale;
     contact.bulgeWidth *= scale;
     contact.smoothing = 0;
-    const auto morph = MakeContactMorph(body, triangles, cover, coverTris, nullptr, contact);
+    const auto& points = patch ? patch->points : body;
+    const auto& faces = patch ? patch->triangles : triangles;
+    const auto morph = MakeContactMorph(points, faces, cover, coverTris, nullptr, contact);
+    const auto fineArea = patch ? AreaWeights(points, faces) : std::vector<float>{};
     if (!morph.covered)
         return {};
 
@@ -585,12 +603,23 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
         for (size_t i = 0; i < body.size(); i++) {
             const float a = area[i] * side.weights[i];
             surface += a;
+            if (restBody[i].DistanceTo(restBody[side.tip]) < 0.18f * side.radius)
+                direction += normals[i] * a;
+        }
+        // Integrate contact on the patch, keeping the full anatomical area
+        // and the direction of the tip independent of where the patch ends.
+        auto weight = [&](size_t i) {
+            if (!patch)
+                return side.weights[i];
+            const auto [a, b] = patch->parents[i];
+            return .5f * (side.weights[a] + side.weights[b]);
+        };
+        for (size_t i = 0; i < points.size(); ++i) {
+            const float a = (patch ? fineArea[i] : area[i]) * weight(i);
             if (morph.edgeDistance[i] > 0)
                 covered += a;
             loss += a * std::max(0.0f, -morph.offsets[i]);
             gain += a * std::max(0.0f, morph.offsets[i]);
-            if (restBody[i].DistanceTo(restBody[side.tip]) < 0.18f * side.radius)
-                direction += normals[i] * a;
         }
         if (loss <= 0 || covered <= 0)
             continue;
@@ -601,14 +630,15 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
         const float budget = loss * press * 0.75f * options.bulge / ContactMorphOptions().bulge;
         const float swell = gain > 0 ? std::min(1.0f, budget / gain) : 0.0f;
         // Keep fine detail moving along one direction near the tip.
-        result.resize(body.size());
-        for (size_t i = 0; i < body.size(); i++) {
-            if (side.weights[i] == 0.0f)
+        result.resize(points.size());
+        for (size_t i = 0; i < points.size(); i++) {
+            if (weight(i) == 0.0f)
                 continue;
-            const float distance = restBody[i].DistanceTo(restBody[side.tip]) / side.radius;
+            const auto rest = patch ? (restBody[patch->parents[i].p1] + restBody[patch->parents[i].p2]) * .5f : restBody[i];
+            const float distance = rest.DistanceTo(restBody[side.tip]) / side.radius;
             const float blend = direction.IsZero(true) ? 0.0f : SmoothStep((0.25f - distance) / 0.12f);
             const Vector3 delta = morph.deltas[i] * (1 - blend) + direction * (morph.offsets[i] * blend);
-            result[i] += delta * (side.weights[i] * (morph.offsets[i] < 0 ? press : swell));
+            result[i] += delta * (weight(i) * (morph.offsets[i] < 0 ? press : swell));
         }
     }
     return result;
@@ -701,7 +731,10 @@ std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
                                const std::vector<Vector3>& restCover,
                                const std::vector<Vector3>& cover,
                                const ContactMorphOptions& options,
-                               std::vector<bool>* limb) {
+                               std::vector<bool>* limb,
+                               const ContactSurface* patch) {
+    if (patch && !ValidSurface(*patch, body.size()))
+        return {};
     if (restBody.size() != body.size() || restCover.size() != cover.size() || cover.empty() || triangles.empty() || weights.empty())
         return {};
     for (const auto* points : {&restBody, &body, &restCover, &cover})
@@ -715,9 +748,10 @@ std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
     const float reach = std::max(options.contactDistance, options.tentDistance);
     const auto rest = MeshAnalysis::ClosestSurfacePoints(restBody, triangles, restCover, reach);
     const auto active = MeshAnalysis::ClosestSurfacePoints(body, triangles, cover, options.contactDistance);
+    const auto& points = patch ? patch->points : body;
     if (limb)
-        limb->resize(body.size());
-    std::vector<float> offsets(body.size());
+        limb->resize(points.size());
+    std::vector<float> offsets(points.size());
     bool found = false;
     for (const auto& group : LimbGroups(weights, body.size())) {
         LimbFrame frame;
@@ -773,14 +807,15 @@ std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
             return t * t * (3.0f - 2.0f * t);
         };
         const ContactMorphOptions defaults;
-        for (size_t i = 0; i < body.size(); i++) {
+        for (size_t i = 0; i < points.size(); i++) {
             // The arm also paints part of the ribs near the armpit. Require
             // majority influence from this segment, including its twist bones.
-            if (group.upper[i] < 0.5f)
+            const auto [u, v] = patch ? patch->parents[i] : Edge(i, i);
+            if (group.upper[u] + group.upper[v] < 1.f)
                 continue;
             if (limb)
                 (*limb)[i] = true;
-            const Vector3 p = restBody[i] - frame.center;
+            const Vector3 p = (restBody[u] + restBody[v]) * .5f - frame.center;
             const float a = angle(p) - 0.5f;
             const int s = static_cast<int>(a);
             const float f = a - s;
@@ -797,8 +832,8 @@ std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
     }
     if (!found)
         return {};
-    auto deltas = ClippingFixer::OutwardVertexNormals(body, triangles);
-    for (size_t i = 0; i < body.size(); i++)
+    auto deltas = ClippingFixer::OutwardVertexNormals(points, patch ? patch->triangles : triangles);
+    for (size_t i = 0; i < points.size(); i++)
         deltas[i] *= offsets[i];
     return deltas;
 }
