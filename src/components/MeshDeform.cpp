@@ -262,11 +262,13 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
                                         const std::vector<Triangle>& coverTris,
                                         std::vector<Vector3>& normals,
                                         const ContactMorphOptions& options, float normalSign,
-                                        std::vector<bool>* midpointSeeds) {
+                                        std::vector<bool>* midpointSeeds, std::vector<ContactOrigin>* origins) {
 	ContactMorph morph;
 	if (midpointSeeds)
 		midpointSeeds->clear();
 	const size_t count = bodyVerts.size();
+	if (origins)
+		origins->assign(count, ContactOrigin{});
 	morph.offsets.assign(count, 0.0f);
 	morph.edgeDistance.assign(count, -FLT_MAX);
 	if (count == 0 || coverVerts.empty() || coverTris.empty())
@@ -310,7 +312,7 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 	AABBTree::RayOptions ray;
 	ray.maxDistance = tentReach;
 	std::vector<float> distanceToCover(count, FLT_MAX);
-	std::vector<float> covered(count, 0.0f);
+	std::vector<unsigned char> covered(count);
 	ParallelFor(count, 256, [&](size_t begin, size_t end) {
 		for (size_t i = begin; i < end; i++) {
 			Vector3 point = bodyVerts[i], closest;
@@ -319,17 +321,30 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 				continue;
 			const float gap = point.DistanceTo(closest);
 			distanceToCover[i] = gap;
-			if (gap <= contact || (gap <= tentReach && tree.NearestRayHit(point, normals[i], ray)))
-				covered[i] = 1.0f;
+			if (gap > contact) {
+				if (gap > tentReach)
+					continue;
+				const auto hit = tree.NearestRayHit(point, normals[i], ray);
+				if (!hit)
+					continue;
+				facet = hit->facet;
+			}
+			covered[i] = 1;
+			if (origins)
+				(*origins)[i] = {static_cast<int>(facet), static_cast<int>(i)};
 		}
 	});
-	std::vector<float> coveredCopies = covered;
-	AverageWelds(topology, all, coveredCopies);
-	for (size_t i = 0; i < count; i++) {
-		covered[i] = coveredCopies[i] > 0.0f ? 1.0f : 0.0f;
-		if (covered[i] > 0.0f)
-			morph.covered++;
+	for (const auto& group : topology.welds) {
+		auto hit = std::find_if(group.begin(), group.end(), [&](int i) { return covered[i]; });
+		if (hit == group.end())
+			continue;
+		for (int i : group) {
+			if (origins && !covered[i])
+				(*origins)[i] = (*origins)[*hit];
+			covered[i] = 1;
+		}
 	}
+	morph.covered = std::count(covered.begin(), covered.end(), 1);
 	// A narrow strap can miss both ends of an edge even if another piece
 	// has coarse contact. Test the samples subdivision will actually add.
 	if (midpointSeeds) {
@@ -369,6 +384,8 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 				const float half = bodyVerts[a].DistanceTo(bodyVerts[b]) * 0.5f;
 				if (half < distance[a]) {
 					distance[a] = half;
+					if (origins && !covered[a])
+						(*origins)[a] = (*origins)[b];
 					queue.push({half, static_cast<int>(a)});
 				}
 			}
@@ -383,6 +400,8 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 			const float next = dist + length;
 			if (next < distance[to]) {
 				distance[to] = next;
+				if (origins && !covered[to])
+					(*origins)[to] = (*origins)[v];
 				queue.push({next, to});
 			}
 		};
@@ -395,7 +414,7 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 
 	// Sinks in under the cover, reaching the full depth inside
 	for (size_t i = 0; i < count; i++) {
-		const bool under = covered[i] > 0.0f;
+		const bool under = covered[i] != 0;
 		const float dist = distance[i];
 		morph.edgeDistance[i] = dist == FLT_MAX ? (under ? FLT_MAX : -FLT_MAX) : (under ? dist : -dist);
 		if (under) {
@@ -410,7 +429,7 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 		std::vector<int> coveredList;
 		std::vector<Vector3> coveredVerts;
 		for (size_t i = 0; i < count; i++)
-			if (covered[i] > 0.0f) {
+			if (covered[i] != 0) {
 				coveredList.push_back(static_cast<int>(i));
 				coveredVerts.push_back(bodyVerts[i]);
 			}
@@ -420,7 +439,7 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 		// Workers read only covered offsets and write only uncovered offsets.
 		ParallelForDynamic(count, 2048, 256, [&](size_t begin, size_t end) {
 			for (size_t i = begin; i < end; i++) {
-				if (covered[i] > 0.0f || distance[i] == FLT_MAX)
+				if (covered[i] != 0 || distance[i] == FLT_MAX)
 					continue;
 				float sank = 0.0f;
 				grid.ForEachWithin(bodyVerts[i], nearRadius, [&](int c, float) { sank = std::max(sank, -morph.offsets[coveredList[c]]); });
@@ -464,9 +483,9 @@ ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
 							  const std::vector<Triangle>& coverTris,
 							  const std::vector<float>* freedom,
 							  const ContactMorphOptions& options, float normalSign,
-							  std::vector<bool>* midpointSeeds) {
+							  std::vector<bool>* midpointSeeds, std::vector<ContactOrigin>* origins) {
 	std::vector<Vector3> normals;
-	auto morph = ComputeContactField(bodyVerts, bodyTris, coverVerts, coverTris, normals, options, normalSign, midpointSeeds);
+	auto morph = ComputeContactField(bodyVerts, bodyTris, coverVerts, coverTris, normals, options, normalSign, midpointSeeds, origins);
 	const size_t count = bodyVerts.size();
 	morph.deltas.resize(count);
 	if (!morph.covered)
@@ -584,7 +603,7 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
                                   const ContactMorphOptions& options,
                                   const ContactSurface* patch,
                                   const Vector3& up,
-                                  std::vector<bool>* midpointSeeds) {
+                                  std::vector<bool>* midpointSeeds, std::vector<ContactOrigin>* origins) {
     if (midpointSeeds)
         midpointSeeds->clear();
     if (patch && !ValidSurface(*patch, body.size()))
@@ -636,7 +655,7 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
     const auto& points = patch ? patch->points : body;
     const auto& faces = patch ? patch->triangles : triangles;
     std::vector<Vector3> contactNormals;
-    const auto morph = ComputeContactField(points, faces, cover, coverTris, contactNormals, contact, patch ? patch->normalSign : 0.f, patch ? nullptr : midpointSeeds);
+    const auto morph = ComputeContactField(points, faces, cover, coverTris, contactNormals, contact, patch ? patch->normalSign : 0.f, patch ? nullptr : midpointSeeds, origins);
     if (midpointSeeds)
         for (size_t i = 0; i < midpointSeeds->size(); ++i)
             if ((sides[0].weights.empty() || !sides[0].weights[i]) && (sides[1].weights.empty() || !sides[1].weights[i]))
@@ -931,25 +950,33 @@ std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
     return deltas;
 }
 
-std::vector<Vector3> SampleContactDeltas(const std::vector<Vector3>& bodyVerts,
-                                         const std::vector<Triangle>& bodyTris,
-                                         const std::vector<Vector3>& deltas,
-                                         const std::vector<Vector3>& points,
-                                         float radius,
-                                         const std::vector<BulgeSample>& bulge,
-                                         std::vector<Vector3>* smoothNormals) {
+struct ContactSampler::Data {
+    float radius;
+    std::vector<float> area;
+    PointGrid grid;
+
+    Data(const std::vector<Vector3>& body, const std::vector<Triangle>& tris, float r)
+        : radius(r), area(AreaWeights(body, tris)), grid(body, r) {}
+};
+
+ContactSampler::ContactSampler(const std::vector<Vector3>& body, const std::vector<Triangle>& tris, float radius)
+    : data(std::make_unique<Data>(body, tris, radius)) {}
+
+ContactSampler::~ContactSampler() = default;
+
+std::vector<Vector3> ContactSampler::Sample(const std::vector<Vector3>& deltas, const std::vector<Vector3>& points,
+                                            const std::vector<BulgeSample>& bulge, std::vector<Vector3>* smoothNormals) const {
+    const auto radius = data->radius;
+    const auto& area = data->area;
+    const auto& grid = data->grid;
     // Use the same neighborhood and weights for optional patch clearance normals.
-    const bool smooth = smoothNormals && smoothNormals->size() == bodyVerts.size();
+    const bool smooth = smoothNormals && smoothNormals->size() == area.size();
     std::vector<Vector3> filtered(smooth ? points.size() : 0);
-    const bool adjust = !bulge.empty() && bulge.size() == bodyVerts.size();
+    const bool adjust = !bulge.empty() && bulge.size() == area.size();
     std::vector<Vector3> result(points.size());
-    if (bodyVerts.size() != deltas.size() || radius <= 0.0f)
+    if (area.size() != deltas.size() || radius <= 0.0f)
         return result;
 
-    // Weight by surface area so a dense patch doesn't pull the whole neighborhood along.
-    const auto area = AreaWeights(bodyVerts, bodyTris);
-
-    const PointGrid grid(bodyVerts, radius);
     ParallelForDynamic(points.size(), 1024, 128, [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; i++) {
             Vector3 sum;
@@ -1042,7 +1069,7 @@ std::vector<Vector3> FollowDeltas(const std::vector<Vector3>& bodyVerts,
 		}
 	}
 
-	RestoreClearance(bodyVerts, bodyTris, bodyDeltas, points, deltas, radius, false);
+	Clearance(bodyVerts, bodyTris, bodyDeltas, radius).Restore(points, deltas, false);
 	return deltas;
 }
 
@@ -1145,13 +1172,27 @@ std::vector<Vector3> PatchLift(const std::vector<Vector3>& body,
     return lift;
 }
 
-void FitCuff(const std::vector<Vector3>& body,
-             const std::vector<Triangle>& bodyTris,
-             const std::vector<Vector3>& bulge,
-             const std::vector<Vector3>& points,
-             const std::vector<Triangle>& tris,
-             std::vector<Vector3>& deltas,
-             float radius, float normalSign) {
+struct Clearance::Data {
+    std::vector<Vector3> moved;
+    ClippingFixer::DistanceSurface before, after;
+
+    Data(const std::vector<Vector3>& body, const std::vector<Triangle>& tris, std::vector<Vector3> morphed, float sign)
+        : moved(std::move(morphed)), before(body, tris, sign), after(moved, tris, sign) {}
+};
+
+Clearance::Clearance(const std::vector<Vector3>& body, const std::vector<Triangle>& tris,
+                     const std::vector<Vector3>& deltas, float r, float normalSign) : radius(r) {
+    if (body.empty() || tris.empty() || deltas.size() != body.size() || radius <= 0)
+        return;
+    auto moved = body;
+    for (size_t i = 0; i < moved.size(); ++i)
+        moved[i] += deltas[i];
+    data = std::make_unique<Data>(body, tris, std::move(moved), normalSign);
+}
+
+Clearance::~Clearance() = default;
+
+void Clearance::FitCuff(const std::vector<Vector3>& points, const std::vector<Triangle>& tris, std::vector<Vector3>& deltas) const {
     if (points.size() != deltas.size() || points.size() > UINT16_MAX || radius <= 0.0f)
         return;
 
@@ -1200,7 +1241,7 @@ void FitCuff(const std::vector<Vector3>& body,
         motion[i] /= static_cast<float>(s.count);
     }
     auto fitted = motion;
-    RestoreClearance(body, bodyTris, bulge, positions, fitted, radius, true, normalSign);
+    Restore(positions, fitted, true);
     if (fitted == motion)
         return;
     std::vector<Vector3> push(points.size());
@@ -1229,30 +1270,16 @@ void FitCuff(const std::vector<Vector3>& body,
     }
 }
 
-void RestoreClearance(const std::vector<Vector3>& bodyVerts,
-                      const std::vector<Triangle>& bodyTris,
-                      const std::vector<Vector3>& bodyDeltas,
-                      const std::vector<Vector3>& points,
-                      std::vector<Vector3>& deltas,
-                      float radius,
-                      bool penetrationOnly, float normalSign) {
-    if (bodyVerts.empty() || bodyTris.empty() || bodyDeltas.size() != bodyVerts.size() || points.size() != deltas.size() || radius <= 0.0f) {
-        return;
-    }
-
-	// Where the body swells next to a point that moved with a part that sank, the point would end up closer to the body
-	// than it was, or inside it: it goes back out to its old gap, along the morphed body's normal there
-	std::vector<Vector3> morphed = bodyVerts;
-	for (size_t i = 0; i < morphed.size(); i++)
-		morphed[i] += bodyDeltas[i];
-	const auto gapBefore = ClippingFixer::DistanceSurface(bodyVerts, bodyTris, normalSign).Measure(points, radius);
-	ClippingFixer::DistanceSurface after(morphed, bodyTris, normalSign);
+void Clearance::Restore(const std::vector<Vector3>& points, std::vector<Vector3>& deltas, bool penetrationOnly) const {
+	if (!data || points.size() != deltas.size())
+		return;
+	const auto gapBefore = data->before.Measure(points, radius);
 	std::vector<Vector3> normals;
 	for (int pass = 0; pass < 3; pass++) {
 		std::vector<Vector3> moved = points;
 		for (size_t p = 0; p < points.size(); p++)
 			moved[p] += deltas[p];
-		const auto gapAfter = after.Measure(moved, radius, &normals);
+		const auto gapAfter = data->after.Measure(moved, radius, &normals);
 
 		bool pushed = false;
 		for (size_t p = 0; p < points.size(); p++) {

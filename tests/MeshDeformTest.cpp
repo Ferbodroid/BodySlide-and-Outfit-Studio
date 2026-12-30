@@ -210,7 +210,7 @@ TEST_CASE("Breast followers correct crossings without restoring every positive g
     std::vector<Vector3> lift(body.size(), Vector3(0, 0, 0.5f));
     std::vector<Vector3> points{{0, 0, 10.2f}, {0, 0, 11.0f}, {0, 0, 9.9f}};
     std::vector<Vector3> deltas(points.size(), Vector3(0, 0, 0.1f));
-    MeshDeform::RestoreClearance(body, tris, lift, points, deltas, 2.5f, true);
+    MeshDeform::Clearance(body, tris, lift, 2.5f).Restore(points, deltas, true);
     CHECK(points[0].z + deltas[0].z >= 10.5f);
     CHECK(deltas[1].z == Catch::Approx(0.1f));
     CHECK(deltas[2].z == Catch::Approx(0.5f).margin(0.002f));
@@ -226,7 +226,8 @@ TEST_CASE("Cuffs clear the skin between moving corners", "[MeshDeform][Squeeze]"
     // Both endpoints would clear the sphere while their midpoint cuts into it.
     std::vector<Vector3> move{{0, 0, -0.4f}, {0, 0, -0.4f}, {}};
     CHECK((sleeve[0] + move[0]).length() > 10.0f);
-    MeshDeform::FitCuff(body, tris, bulge, sleeve, face, move, 2.5f);
+    const MeshDeform::Clearance clearance(body, tris, bulge, 2.5f);
+    clearance.FitCuff(sleeve, face, move);
     const auto middle = (sleeve[0] + move[0] + sleeve[1] + move[1]) * 0.5f;
     CHECK(middle.z >= 10.0f);
     CHECK(middle.z < 10.3f);
@@ -234,7 +235,7 @@ TEST_CASE("Cuffs clear the skin between moving corners", "[MeshDeform][Squeeze]"
 
     // One moving endpoint has to carry the full correction on a fixed edge.
     move = {{0, 0, -0.7f}, {}, {}};
-    MeshDeform::FitCuff(body, tris, bulge, sleeve, face, move, 2.5f);
+    clearance.FitCuff(sleeve, face, move);
     CHECK((sleeve[0] + move[0] + sleeve[1]).z >= 20.0f);
     CHECK(move[1].IsZero(true));
     CHECK(move[2].IsZero(true));
@@ -289,7 +290,7 @@ TEST_CASE("Automatic cuffs use the weighted limb axis and the active surface", "
     CHECK(limb[52 * sides]);
     CHECK_FALSE(limb[rib]);
     CHECK(d[rib].IsZero(true));
-    CHECK_FALSE(MeshDeform::SampleContactDeltas(body, tris, d, {body[rib]}, 2.5f).front().IsZero(true));
+    CHECK_FALSE(MeshDeform::ContactSampler(body, tris, 2.5f).Sample(d, {body[rib]}).front().IsZero(true));
 
     // Rotating the preset also rotates the motion, with the same vertex membership.
     auto rotated = [](std::vector<Vector3> points) {
@@ -451,14 +452,15 @@ TEST_CASE("Squeeze smooths a sharp displacement without moving distant pieces", 
     moved[center] += deltas[center];
     REQUIRE(MeshAnalysis::CountFlippedTriangles(verts, moved, tris) > 0);
 
-    auto smooth = MeshDeform::SampleContactDeltas(verts, tris, deltas, verts, 0.4f);
+    const MeshDeform::ContactSampler sampler(verts, tris, .4f);
+    auto smooth = sampler.Sample(deltas, verts);
     for (size_t i = 0; i < verts.size(); i++)
         moved[i] = verts[i] + smooth[i];
     CHECK(MeshAnalysis::CountFlippedTriangles(verts, moved, tris) == 0);
     CHECK(smooth[center].x > 0.0f);
     CHECK(smooth[center - 1].x > 0.0f);
 
-    auto follow = MeshDeform::SampleContactDeltas(verts, tris, deltas, {verts[center], Vector3(0.5f, 0.5f, 2.0f)}, 0.4f);
+    auto follow = sampler.Sample(deltas, {verts[center], Vector3(0.5f, 0.5f, 2.0f)});
     CHECK(follow[0] == smooth[center]);
     CHECK(follow[1].IsZero());
 }
