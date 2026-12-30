@@ -5,7 +5,7 @@ See the included LICENSE file
 
 #include "MeshAnalysis.h"
 #include "ClippingFixer.h"
-#include "utils/AABBTree.h"
+#include "utils/TriangleQuery.h"
 #include "utils/ParallelFor.h"
 
 #include <algorithm>
@@ -684,6 +684,13 @@ std::vector<bool> NearOpenEdges(const std::vector<Vector3>& verts, const std::ve
 	if (boundary.empty())
 		return closeToEdge;
 
+	// Border locking is a topological query. Every welded UV copy belongs
+	// to the same rim, even if its coordinates differ by a few microns.
+	if (distance == 0) {
+		for (size_t v = 0; v < verts.size(); ++v)
+			closeToEdge[v] = boundary.count(rep[v]) != 0;
+		return closeToEdge;
+	}
 	for (size_t v = 0; v < verts.size(); v++)
 		for (int b : boundary)
 			if (verts[v].DistanceTo(verts[b]) <= distance) {
@@ -698,16 +705,14 @@ std::vector<SurfacePoint> ClosestSurfacePoints(const std::vector<Vector3>& surfa
 	if (surfaceVerts.empty() || surfaceTris.empty() || points.empty())
 		return result;
 
-	AABBTree tree(const_cast<Vector3*>(surfaceVerts.data()), const_cast<Triangle*>(surfaceTris.data()), static_cast<uint32_t>(surfaceTris.size()), 100, 2);
-	std::vector<AABBTriangleDistanceData> distanceData;
-	AABBTree::BuildTriangleDistanceData(surfaceVerts.data(), surfaceTris.data(), static_cast<uint32_t>(surfaceTris.size()), distanceData);
+	TriangleQuery tree(surfaceVerts, surfaceTris);
 
 	ParallelFor(points.size(), 256, [&](size_t startIndex, size_t endIndex) {
 		for (size_t i = startIndex; i < endIndex; i++) {
 			uint32_t facet = 0;
 			Vector3 closest;
 			Vector3 point = points[i];
-			if (!tree.ClosestFacetInSphere(point, searchRadius, facet, &closest, &distanceData) || facet >= surfaceTris.size())
+			if (!tree.Closest(point, searchRadius, facet, closest) || facet >= surfaceTris.size())
 				continue;
 
 			const Triangle& t = surfaceTris[facet];

@@ -498,6 +498,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto showPrevious = [&](bool heat) {
         if (heat && !previousPatches) {
             previousPatches.emplace();
+            std::vector<Vector3> rest;
             auto* nif = project->GetWorkNif();
             for (auto* shape : nif->GetShapes()) {
                 const auto& name = shape->name.get();
@@ -507,9 +508,10 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
                 const auto slider = name.substr(0, name.size() - 5);
                 if (!mesh || !mesh->bVisible || !project->ValidSlider(slider) || !project->GetDiffSet(project->activeSet[slider], shape))
                     continue;
-                std::vector<Vector3> rest, surface;
+                std::vector<Vector3> surface;
                 std::vector<Triangle> tris;
-                nif->GetVertsForShape(body, rest);
+                if (rest.empty())
+                    nif->GetVertsForShape(body, rest);
                 nif->GetVertsForShape(shape, surface);
                 shape->GetTriangles(tris);
                 auto& covered = (*previousPatches)[mesh];
@@ -523,6 +525,10 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             mesh->bVisible = true;
             if (!heat || shown.count(mesh->shapeName))
                 continue;
+            if (std::get<3>(last)) {
+                mesh->bVisible = !plan.Overlaps(covered);
+                continue;
+            }
             for (const auto& change : state->usss)
                 if (change.shapeName == body->name.get())
                     for (const auto& entry : change.restDiffs)

@@ -138,7 +138,11 @@ Vector3 Centroid(const std::vector<Vector3>& verts) {
 	return centroid / static_cast<float>(verts.size());
 }
 
-float OutwardSign(const std::vector<Vector3>& bodyVerts, const std::vector<Triangle>& bodyTris) {
+} // namespace
+
+float ClippingFixer::OutwardSign(const std::vector<Vector3>& bodyVerts, const std::vector<Triangle>& bodyTris) {
+	if (bodyVerts.empty())
+		return 1.f;
 	const Vector3 bodyCentroid = Centroid(bodyVerts);
 
 	int outwardCount = 0;
@@ -156,6 +160,7 @@ float OutwardSign(const std::vector<Vector3>& bodyVerts, const std::vector<Trian
 	return (outwardCount >= inwardCount) ? 1.0f : -1.0f;
 }
 
+namespace {
 // Turns vertex normals of a body to point away from its inside
 std::vector<Vector3> Oriented(std::vector<Vector3> normals, float normalSign) {
 	for (auto& n : normals)
@@ -236,23 +241,23 @@ std::vector<float> ClippingFixer::SignedDistancesToBody(const std::vector<Vector
 													 const std::vector<Triangle>& bodyTris,
 													 const std::vector<Vector3>& points,
 													 float searchRadius) {
-	std::vector<float> distances(points.size(), FLT_MAX);
 	if (bodyVerts.empty() || bodyTris.empty() || points.empty())
-		return distances;
+		return std::vector<float>(points.size(), FLT_MAX);
+	return DistanceSurface(bodyVerts, bodyTris).Measure(points, searchRadius);
+}
 
-	// Same outward direction as FixClipping
-	const float normalSign = OutwardSign(bodyVerts, bodyTris);
-	std::vector<Vector3> bodyNormals = Oriented(ComputeVertexNormals(bodyVerts, bodyTris), normalSign);
+static uint32_t DistanceEdgeKey(uint16_t a, uint16_t b) {
+	return a < b ? (static_cast<uint32_t>(a) << 16) | b : (static_cast<uint32_t>(b) << 16) | a;
+}
 
-	// Open edges: edges of only one triangle, and their vertices
-	std::unordered_map<uint32_t, int> edgeUse;
-	auto edgeKey = [](uint16_t a, uint16_t b) { return a < b ? (static_cast<uint32_t>(a) << 16) | b : (static_cast<uint32_t>(b) << 16) | a; };
+ClippingFixer::DistanceSurface::DistanceSurface(const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, float sign)
+	: bodyVerts(verts), bodyTris(tris), normalSign(sign ? sign : OutwardSign(verts, tris)),
+	  bodyNormals(Oriented(ComputeVertexNormals(verts, tris), normalSign)), openVertex(verts.size()), query(verts, tris) {
 	for (auto& tri : bodyTris) {
-		edgeUse[edgeKey(tri.p1, tri.p2)]++;
-		edgeUse[edgeKey(tri.p2, tri.p3)]++;
-		edgeUse[edgeKey(tri.p3, tri.p1)]++;
+		edgeUse[DistanceEdgeKey(tri.p1, tri.p2)]++;
+		edgeUse[DistanceEdgeKey(tri.p2, tri.p3)]++;
+		edgeUse[DistanceEdgeKey(tri.p3, tri.p1)]++;
 	}
-	std::vector<bool> openVertex(bodyVerts.size(), false);
 	for (auto& edge : edgeUse)
 		if (edge.second == 1) {
 			uint16_t a = static_cast<uint16_t>(edge.first >> 16);
@@ -262,21 +267,23 @@ std::vector<float> ClippingFixer::SignedDistancesToBody(const std::vector<Vector
 			if (b < openVertex.size())
 				openVertex[b] = true;
 		}
+}
+
+std::vector<float> ClippingFixer::DistanceSurface::Measure(const std::vector<Vector3>& points, float searchRadius, std::vector<Vector3>* directions) {
+	std::vector<float> distances(points.size(), FLT_MAX);
+	if (directions)
+		directions->assign(points.size(), Vector3());
 	auto isOpenEdge = [&](uint16_t a, uint16_t b) {
-		auto it = edgeUse.find(edgeKey(a, b));
+		auto it = edgeUse.find(DistanceEdgeKey(a, b));
 		return it != edgeUse.end() && it->second == 1;
 	};
-
-	AABBTree bodyBVH(const_cast<Vector3*>(bodyVerts.data()), const_cast<Triangle*>(bodyTris.data()), static_cast<uint32_t>(bodyTris.size()), 100, 2);
-	std::vector<AABBTriangleDistanceData> bodyTriangleDistanceData;
-	AABBTree::BuildTriangleDistanceData(bodyVerts.data(), bodyTris.data(), static_cast<uint32_t>(bodyTris.size()), bodyTriangleDistanceData);
 
 	ParallelFor(points.size(), clippingQueryMinItemsPerWorker, [&](size_t startIndex, size_t endIndex) {
 		for (size_t i = startIndex; i < endIndex; i++) {
 			uint32_t facet = 0;
 			Vector3 closestPoint;
 			Vector3 point = points[i];
-			if (!bodyBVH.ClosestFacetInSphere(point, searchRadius, facet, &closestPoint, &bodyTriangleDistanceData) || facet >= bodyTris.size())
+			if (!query.Closest(point, searchRadius, facet, closestPoint) || facet >= bodyTris.size())
 				continue;
 
 			const Triangle& tri = bodyTris[facet];
@@ -300,6 +307,8 @@ std::vector<float> ClippingFixer::SignedDistancesToBody(const std::vector<Vector
 				outward = tri.trinormal(bodyVerts.data()) * normalSign;
 			outward.Normalize();
 
+			if (directions)
+				(*directions)[i] = outward;
 			distances[i] = (point - closestPoint).dot(outward);
 
 			// Closest to an open edge, the point is past the opening: the normals there point sideways, so
@@ -319,10 +328,10 @@ std::vector<float> ClippingFixer::SignedDistancesToBody(const std::vector<Vector
 	return distances;
 }
 
-std::vector<Vector3> ClippingFixer::OutwardVertexNormals(const std::vector<Vector3>& bodyVerts, const std::vector<Triangle>& bodyTris) {
+std::vector<Vector3> ClippingFixer::OutwardVertexNormals(const std::vector<Vector3>& bodyVerts, const std::vector<Triangle>& bodyTris, float sign) {
 	if (bodyVerts.empty())
 		return {};
-	return Oriented(ComputeVertexNormals(bodyVerts, bodyTris), OutwardSign(bodyVerts, bodyTris));
+	return Oriented(ComputeVertexNormals(bodyVerts, bodyTris), sign ? sign : OutwardSign(bodyVerts, bodyTris));
 }
 
 std::vector<PokeThrough> ClippingFixer::BodyPokeThrough(const std::vector<Vector3>& bodyVerts,

@@ -98,6 +98,8 @@ struct SqueezePatch {
     std::vector<float> pressure;
     // Only contributing faces may supply the accessory slot, in pressing shape order.
     std::vector<std::vector<bool>> pressingFaces;
+
+    bool Overlaps(const std::vector<bool>& covered) const;
 };
 
 enum class ClippingFixMode { Shapes, Sliders };

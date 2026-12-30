@@ -77,20 +77,16 @@ Status ProjectionSurface::Reset(Surface surface) {
 			return {Error::Degenerate, i};
 	}
 	// Build against the incoming buffers. Vector swaps keep the BVH pointers valid.
-	auto count = uint32_t(surface.faces.size());
-	auto replacement = std::make_unique<AABBTree>(surface.vertices.data(), surface.faces.data(), count, 100, std::min(count, 2u));
-	std::vector<AABBTriangleDistanceData> data;
-	AABBTree::BuildTriangleDistanceData(surface.vertices.data(), surface.faces.data(), count, data);
+	auto replacement = std::make_unique<TriangleQuery>(surface.vertices, surface.faces);
 	std::swap(mesh, surface);
 	tree.swap(replacement);
-	distances.swap(data);
 	return {};
 }
 bool ProjectionSurface::Closest(Vector3 p, float radius, Vector3& point, Vector3& normal) const {
 	uint32_t id = 0;
-	if (!tree->ClosestFacetInSphere(p, radius, id, &point, &distances))
+	if (!tree->Closest(p, radius, id, point))
 		return false;
-	normal = distances[id].edge12.cross(distances[id].edge13);
+	normal = tree->FaceNormal(id);
 	return Valid(point) && Unit(normal);
 }
 

@@ -1095,10 +1095,8 @@ void ShrinkwrapDialog::Place(const Points& rest) {
 		grid.center[k] = center[k]->GetValue();
 		grid.dimensions[k] = size[k]->GetValue();
 		grid.count[k] = int(resolution[k]->GetValue());
-		Vector3 angle;
-		angle[k] = angles[k]->GetValue() * .01745329252;
-		grid.rotation = nifly::RotVecToMat(angle) * grid.rotation;
 	}
+	grid.SetRotationDegrees({float(angles[0]->GetValue()), float(angles[1]->GetValue()), float(angles[2]->GetValue())});
 	grid.falloff = falloff->GetValue();
 	if (!session.Place(grid, rest))
 		return ErrorText(_("Invalid cage or target geometry."));

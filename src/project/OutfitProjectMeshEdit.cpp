@@ -871,7 +871,8 @@ bool OutfitProject::PrepareRefineMesh(NiShape* shape,
 									  const bool noCurveOffset,
 									  std::vector<Edge>* badEdges,
 									  const std::function<bool(const Edge&)>& splitEdge,
-									  std::vector<Edge>* parentEdges) {
+									  std::vector<Edge>* parentEdges,
+									  const std::vector<Triangle>* uniformTriangles) {
 	// Get vertex coordinates and triangle data
 	size_t nverts = pincs.size();
 	const std::vector<Vector3>* verts = workNif.GetVertsForShape(shape);
@@ -909,16 +910,16 @@ bool OutfitProject::PrepareRefineMesh(NiShape* shape,
 
 	// Calculate the normal at each point by averaging triangle normals.
 	std::vector<Vector3> nsums(nverts);
-	for (uint16_t vi : vertexInds) {
-		Vector3 nsum;
-		for (const Triangle& t : tris)
-			if (t.HasVertex(vi)) {
-				Vector3 tn = t.trinormal(*verts);
-				tn.Normalize();
-				nsum += tn;
-			}
-
-		nsums[vi] = nsum;
+	for (const Triangle& t : tris) {
+		if (t.p1 >= nverts || t.p2 >= nverts || t.p3 >= nverts)
+			return false;
+		if (!pincs[t.p1] && !pincs[t.p2] && !pincs[t.p3])
+			continue;
+		Vector3 tn = t.trinormal(*verts);
+		tn.Normalize();
+		nsums[t.p1] += tn;
+		nsums[t.p2] += tn;
+		nsums[t.p3] += tn;
 	}
 	std::vector<Vector3> normals(nverts);
 	for (uint16_t vi : vertexInds) {
@@ -934,9 +935,6 @@ bool OutfitProject::PrepareRefineMesh(NiShape* shape,
 	std::unordered_map<Edge, bool> singleEdges;
 	bool hasBadEdges = false;
 	for (size_t ti = 0; ti < tris.size(); ++ti) {
-		if (tris[ti].p1 >= nverts || tris[ti].p2 >= nverts ||
-			tris[ti].p3 >= nverts)
-			return false;	// Out-of-range indices; shouldn't be possible.
 		for (int tei = 0; tei < 3; ++tei) {
 			Edge e = tris[ti].GetEdge(tei);
 			if (!pincs[e.p1] || !pincs[e.p2])
@@ -1201,6 +1199,8 @@ bool OutfitProject::PrepareRefineMesh(NiShape* shape,
 			}
 		}
 
+		if (uniformTriangles)
+			continue;
 		// Now usv and rusv are finished.  Add the edge and reverse edge to
 		// the list of edges that need triangle updates.
 		emls.emplace_back(EdgeWithMidAndLen{edge, usv.index, elen});
@@ -1211,6 +1211,26 @@ bool OutfitProject::PrepareRefineMesh(NiShape* shape,
 
 	if (hasBadEdges)
 		return false;
+
+	// A uniformly subdivided preview already has four children per face.
+	// Keep the preview order and inherit the part from each parent.
+	if (uniformTriangles) {
+		if (!parentEdges || splitEdge || vertexInds.size() != nverts || uniformTriangles->size() != 4 * tris.size())
+			return false;
+		uss.delTris.reserve(tris.size());
+		uss.addTris.reserve(uniformTriangles->size());
+		for (uint32_t ti = 0; ti < tris.size(); ++ti) {
+			const int part = ti < triParts.size() ? triParts[ti] : -1;
+			uss.delTris.push_back(UndoStateTriangle{ti, tris[ti], part});
+			for (uint32_t j = 4 * ti; j < 4 * ti + 4; ++j) {
+				const auto& t = (*uniformTriangles)[j];
+				if (std::max({t.p1, t.p2, t.p3}) >= nverts + uss.addVerts.size())
+					return false;
+				uss.addTris.push_back(UndoStateTriangle{j, t, part});
+			}
+		}
+		return true;
+	}
 
 	// Sort the edges from longest to shortest so that we'll split the
 	// triangles for the longest edges first.

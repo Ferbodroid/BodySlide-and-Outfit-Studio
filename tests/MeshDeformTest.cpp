@@ -504,3 +504,9 @@ TEST_CASE("A thin strap that barely presses in makes little swell", "[MeshDeform
 	CHECK(morph.maxDepth < options.depth * 0.2f);
 	CHECK(morph.maxBulge < options.bulge * 0.2f);
 }
+
+TEST_CASE("Open rims lock all welded UV copies at zero distance", "[MeshDeform][Squeeze]") {
+    std::vector<Vector3> points{{0,0,0}, {5,0,0}, {0,5,0}, {5,5,0}, {5.00002f,0,0}, {0,5.00002f,0}};
+    const auto rim = MeshAnalysis::NearOpenEdges(points, {{0,1,2}, {4,3,5}}, 0, 1e-4f);
+    CHECK(rim == std::vector<bool>(6, true));
+}

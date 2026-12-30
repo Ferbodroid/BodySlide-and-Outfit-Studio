@@ -76,7 +76,8 @@ ContactMorph MakeContactMorph(const std::vector<nifly::Vector3>& bodyVerts,
 							  const std::vector<nifly::Vector3>& coverVerts,
 							  const std::vector<nifly::Triangle>& coverTris,
 							  const std::vector<float>* freedom,
-							  const ContactMorphOptions& options);
+							  const ContactMorphOptions& options, float normalSign = 0,
+							  std::vector<bool>* midpointSeeds = nullptr);
 
 // Optional subdivided evaluation surface. Locate anatomical landmarks on
 // the full reference first. Each sample belongs to one original edge (or vertex).
@@ -84,6 +85,7 @@ struct ContactSurface {
     const std::vector<nifly::Vector3>& points;
     const std::vector<nifly::Triangle>& triangles;
     const std::vector<nifly::Edge>& parents;
+    float normalSign = 0;
 };
 
 // Use breast skin weights and the rest mesh to locate each side. Contact and
@@ -96,7 +98,8 @@ std::vector<nifly::Vector3> BreastDeltas(const std::vector<nifly::Vector3>& rest
                                          const std::vector<nifly::Triangle>& coverTris,
                                          const ContactMorphOptions& options,
                                          const ContactSurface* patch = nullptr,
-                                         const nifly::Vector3& up = {0, 0, 1});
+                                         const nifly::Vector3& up = {0, 0, 1},
+                                         std::vector<bool>* midpointSeeds = nullptr);
 
 // Find the upper rim of a sleeve or stocking on the rest mesh. Evaluate its displacement
 // on the active shape, returning an empty vector when no complete, close-fitting rim is found.
@@ -117,12 +120,14 @@ struct BulgeSample {
 
 // Sample the same displacement field on the body and the outfit. Averaging vectors over a physical radius
 // lets small details move together even where their normals differ or the mesh is very dense.
+// When supplied, smoothNormals is filtered in place using the same samples.
 std::vector<nifly::Vector3> SampleContactDeltas(const std::vector<nifly::Vector3>& bodyVerts,
                                                const std::vector<nifly::Triangle>& bodyTris,
                                                const std::vector<nifly::Vector3>& deltas,
                                                const std::vector<nifly::Vector3>& points,
                                                float radius,
-                                               const std::vector<BulgeSample>& bulge = {});
+                                               const std::vector<BulgeSample>& bulge = {},
+                                               std::vector<nifly::Vector3>* smoothNormals = nullptr);
 
 // Extend the measured depth over the adjacent bulge so lifting the patch preserves its relief.
 std::vector<nifly::Vector3> PatchLift(const std::vector<nifly::Vector3>& body,
@@ -139,7 +144,7 @@ void FitCuff(const std::vector<nifly::Vector3>& body,
              const std::vector<nifly::Vector3>& points,
              const std::vector<nifly::Triangle>& tris,
              std::vector<nifly::Vector3>& deltas,
-             float radius);
+             float radius, float normalSign = 0);
 
 // Push moving followers back to their original gap, or just prevent deeper
 // penetration when preserving all positive gaps would distort a fitted garment.
@@ -149,7 +154,7 @@ void RestoreClearance(const std::vector<nifly::Vector3>& bodyVerts,
                       const std::vector<nifly::Vector3>& points,
                       std::vector<nifly::Vector3>& deltas,
                       float radius,
-                      bool penetrationOnly);
+                      bool penetrationOnly, float normalSign = 0);
 
 // Deltas for vertices that sit on or near a body, following the body's morph: each moves like the closest point of
 // the body's surface, fully up to three quarters of the radius from it and fading out to nothing at the radius. With

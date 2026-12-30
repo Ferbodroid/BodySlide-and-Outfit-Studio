@@ -1188,9 +1188,62 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     CHECK(plan.deltas == details);
 }
 
+TEST_CASE("Squeeze accepts a single unmasked face", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(.1f);
+    auto* skirt = f.host.GetShapeMesh("Skirt");
+    std::vector<float> mask(skirt->nVerts, 1);
+    mask[24] = mask[25] = mask[31] = 0;
+    REQUIRE(MaskOps::SetMask(*skirt, mask));
+    MeshDeform::ContactMorphOptions options;
+    options.bulge = options.smoothing = 0;
+    for (auto area : {SqueezeArea::Surface, SqueezeArea::Lattice}) {
+        UndoStateProject state;
+        REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {}, options, .7f, state, area).ok);
+        CHECK(state.usss.front().restDiffs.count(60));
+    }
+}
+
+TEST_CASE("A concave crop keeps the reference winding for pressure and body clearance", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(.1f);
+    auto* nif = f.project.GetWorkNif();
+    auto body = *nif->GetVertsForShape(f.body);
+    for (auto& p : body) {
+        const float x = p.x - 5, y = p.y - 5;
+        p.z = (std::abs(x) == 5 || std::abs(y) == 5) ? -2.f : .01f * (x * x + y * y);
+    }
+    nif->SetVertsForShape(f.body, body);
+    auto cover = *nif->GetVertsForShape(f.skirt);
+    for (auto& p : cover) {
+        p.x = 4 + .2f * p.x;
+        p.y = 4 + .2f * p.y;
+    }
+    nif->SetVertsForShape(f.skirt, cover);
+    f.project.AddCustomBoneRef("L Breast01", "", nifly::MatTransform());
+    std::unordered_map<uint16_t, float> weights;
+    for (uint16_t i = 0; i < body.size(); ++i)
+        weights[i] = 1.f;
+    f.project.GetWorkAnim()->SetWeights("Body", "L Breast01", weights);
+    f.host.BuildMeshes();
+    MeshDeform::ContactMorphOptions options;
+    options.bulge = options.smoothing = options.tentDistance = 0;
+    options.depth = .25f;
+    options.depthWidth = .3f;
+    options.contactDistance = .16f;
+    options.affectBody = true;
+    for (auto area : {SqueezeArea::Surface, SqueezeArea::Breasts, SqueezeArea::Lattice}) {
+        SqueezePatch plan;
+        UndoStateProject state;
+        REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {}, options, .51f, state, area, &plan).ok);
+        const auto dz = state.usss.front().restDiffs.at(60).z;
+        CHECK(dz < 0);
+        CHECK(plan.pressure.at(60) < 0);
+        CHECK(plan.bodyDiffs.at(60).z < dz);
+    }
+}
+
 TEST_CASE("A narrow strap can press between the original reference vertices", "[OutfitProject][Squeeze]") {
     ProjectFixture f(.1f);
-    const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::Breasts);
+    const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::Breasts, SqueezeArea::Unmasked, SqueezeArea::Lattice);
     if (area == SqueezeArea::Breasts) {
         f.project.AddCustomBoneRef("L Breast01", "", nifly::MatTransform());
         std::unordered_map<uint16_t, float> weights;
@@ -1228,6 +1281,24 @@ TEST_CASE("A narrow strap can press between the original reference vertices", "[
     CHECK(plan.heat.at(mid - plan.parents.begin()) < -.1f);
     CHECK(plan.bodyDiffs.count(59));
     CHECK(plan.bodyDiffs.count(60));
+    std::vector<bool> previous(plan.keep.size(), false);
+    CHECK_FALSE(plan.Overlaps(previous));
+    previous[59] = true;
+    CHECK(plan.Overlaps(previous));
+
+    // A second piece has ordinary contact on the coarse grid.
+    auto* other = f.project.DuplicateShape(f.skirt, "Other");
+    REQUIRE(other);
+    for (auto& point : strap)
+        point.x += 3.5f;
+    nif->SetVertsForShape(other, strap);
+    f.host.BuildMeshes();
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt, other}, {f.skirt, other}, options, .4f, state, area, &plan).ok);
+    CHECK(plan.pressure.at(63) < -.1f);
+    CHECK(plan.Overlaps(previous));
+    const auto edge = std::find_if(plan.parents.begin(), plan.parents.end(), [](const auto& e) { return e.p1 == 59 && e.p2 == 60; });
+    REQUIRE(edge != plan.parents.end());
+    CHECK(plan.heat.at(edge - plan.parents.begin()) < -.1f);
 }
 
 TEST_CASE("Several squeeze patches retain their own names, geometry and slider data", "[OutfitProject][Squeeze]") {
@@ -1595,6 +1666,17 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
         f.project.GetWorkAnim()->SetWeights("Limbs", "L Calf", lower);
         CheckPatchOptions(f, band, SqueezeArea::Cuffs);
         auto* mesh = f.host.GetShapeMesh("Band");
+        for (bool usePatch : {false, true}) {
+            SqueezePatch plan;
+            UndoStateProject edit;
+            auto depth = [&](float mask) {
+                mesh->MaskFill(mask);
+                REQUIRE(f.ops.PrepareSqueeze({band}, {}, {}, 1.5f, edit, SqueezeArea::Cuffs, usePatch ? &plan : nullptr).ok);
+                return edit.usss.front().restDiffs.at(12 * 32).x;
+            };
+            const float full = depth(0);
+            CHECK(depth(.5f) == Catch::Approx(.5f * full));
+        }
         std::vector<float> mask(vertices.size());
         for (size_t i = 0; i < mask.size(); ++i)
             mask[i] = vertices[i].x > 1.f ? 1.f : 0.f;
@@ -1766,11 +1848,21 @@ TEST_CASE("A single masked pressure vertex stays locked through smoothing", "[Ou
     solve();
     REQUIRE(state.usss.front().restDiffs.count(60));
     REQUIRE(state.usss.back().restDiffs.count(24));
+    const auto bodyDelta = state.usss.front().restDiffs.at(60);
+    const auto clothDelta = state.usss.back().restDiffs.at(24);
     auto* other = f.project.DuplicateShape(f.skirt, "Other");
     REQUIRE(other);
     f.host.BuildMeshes();
     auto* mesh = f.host.GetShapeMesh("Skirt");
     REQUIRE(mesh);
+    mesh->MaskFill(.5f);
+    solve();
+    CHECK(state.usss.front().restDiffs.at(60).DistanceTo(bodyDelta * .5f) < .0001f);
+    CHECK(state.usss.back().restDiffs.at(24).DistanceTo(clothDelta * .5f) < .0001f);
+    // The same garment as a separate, unmasked follower inherits the pressure once.
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {other}, options, 2.5f, state, area, patch ? &plan : nullptr).ok);
+    REQUIRE(state.usss.size() == 2);
+    CHECK(state.usss.back().restDiffs.at(24).DistanceTo(clothDelta * .5f) < .0001f);
     std::vector<float> mask(mesh->nVerts);
     mask[24] = 1; // Directly above reference vertex 60.
     REQUIRE(MaskOps::SetMask(*mesh, mask));

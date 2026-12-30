@@ -6,6 +6,8 @@ See the included LICENSE file
 #pragma once
 
 #include "NifFile.hpp"
+#include "utils/TriangleQuery.h"
+#include <unordered_map>
 
 #include <vector>
 
@@ -41,6 +43,23 @@ public:
 							const std::vector<nifly::Triangle>& outfitTris,
 							const ClippingFixOptions& options);
 
+	// Keep the same tree, edge classification and normals across clearance passes.
+	class DistanceSurface {
+		const std::vector<nifly::Vector3>& bodyVerts;
+		const std::vector<nifly::Triangle>& bodyTris;
+		float normalSign;
+		std::vector<nifly::Vector3> bodyNormals;
+		std::unordered_map<uint32_t, int> edgeUse;
+		std::vector<bool> openVertex;
+		TriangleQuery query;
+	public:
+		DistanceSurface(const std::vector<nifly::Vector3>& verts, const std::vector<nifly::Triangle>& tris, float sign = 0);
+		std::vector<float> Measure(const std::vector<nifly::Vector3>& points, float radius, std::vector<nifly::Vector3>* directions = nullptr);
+	};
+
+	// Cropped surfaces inherit the winding of their full reference.
+	static float OutwardSign(const std::vector<nifly::Vector3>& verts, const std::vector<nifly::Triangle>& tris);
+
 	// Signed distance of each point from the body surface along the body's outward normal.
 	// Negative values are inside the body. Points with no body surface within searchRadius get FLT_MAX.
 	// Points whose closest surface point is on an open edge of the body (the neck without a head, the
@@ -62,7 +81,7 @@ public:
 													const std::vector<nifly::Vector3>* outwardNormals = nullptr);
 
 	// Vertex normals of a body pointing away from its inside, whatever the winding order of its triangles
-	static std::vector<nifly::Vector3> OutwardVertexNormals(const std::vector<nifly::Vector3>& bodyVerts, const std::vector<nifly::Triangle>& bodyTris);
+	static std::vector<nifly::Vector3> OutwardVertexNormals(const std::vector<nifly::Vector3>& bodyVerts, const std::vector<nifly::Triangle>& bodyTris, float sign = 0);
 
 	// The deepest poke through each outfit vertex's triangles, as a positive distance, 0 where there is none
 	static std::vector<float> PokeDepthPerVertex(const std::vector<PokeThrough>& pokes, const std::vector<nifly::Triangle>& outfitTris, size_t outfitVertexCount);

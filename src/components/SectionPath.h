@@ -4,7 +4,7 @@ See the included LICENSE file
 */
 #pragma once
 #include "AdaptiveShrinkwrap.h"
-#include "utils/AABBTree.h"
+#include "utils/TriangleQuery.h"
 #include <limits>
 #include <memory>
 
@@ -47,8 +47,7 @@ struct PathReport {
 // Own the BVH inputs. Rebuild explicitly when the projection mesh changes.
 class ProjectionSurface {
 	Surface mesh;
-	std::unique_ptr<AABBTree> tree;
-	std::vector<AABBTriangleDistanceData> distances;
+	std::unique_ptr<TriangleQuery> tree;
 	friend class SectionPath;
 	bool Closest(Vector3 p, float radius, Vector3& point, Vector3& normal) const;
 

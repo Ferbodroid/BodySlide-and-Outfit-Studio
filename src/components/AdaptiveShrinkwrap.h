@@ -70,6 +70,7 @@ struct Grid {
 	Vector3 dimensions{2, 2, 2};
 	float falloff = 1;
 
+	void SetRotationDegrees(const Vector3& degrees);
 	// Full strength inside the cage. Fade smoothly outside its nearest face, edge or corner.
 	float Influence(const Vector3& point, Vector3* clampedLocal = nullptr) const;
 };

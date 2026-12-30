@@ -161,15 +161,6 @@ Status Attachments::BindClosest(const Surface& s, const Points& target, float ra
 		return status;
 	if (!std::isfinite(radius) || radius <= 0)
 		return {Error::Configuration};
-	// ClosestSurfacePoints uses a two-facet leaf minimum. A singleton
-	// otherwise leaves the legacy root empty. Both entries identify facet 0.
-	if (s.faces.size() == 1) {
-		auto hits = MeshAnalysis::ClosestSurfacePoints(s.vertices, {s.faces.front(), s.faces.front()}, target, radius);
-		for (auto& h : hits)
-			if (h.triangle == 1)
-				h.triangle = 0;
-		return BindValidated(s, target, hits);
-	}
 	return BindValidated(s, target, MeshAnalysis::ClosestSurfacePoints(s.vertices, s.faces, target, radius));
 }
 
@@ -289,6 +280,15 @@ Grid FitGrid(const Points& points) {
 	for (int k = 0; k < 3; k++)
 		grid.dimensions[k] = std::max(.01f, (high[k] - low[k]) * 1.05f);
 	return grid;
+}
+
+void Grid::SetRotationDegrees(const Vector3& degrees) {
+	rotation = Matrix3();
+	for (int k = 0; k < 3; ++k) {
+		Vector3 angle;
+		angle[k] = degrees[k] * .01745329252f;
+		rotation = nifly::RotVecToMat(angle) * rotation;
+	}
 }
 
 float Grid::Influence(const Vector3& point, Vector3* clampedLocal) const {

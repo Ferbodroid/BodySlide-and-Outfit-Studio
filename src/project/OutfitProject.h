@@ -740,7 +740,8 @@ public:
 						   const bool noCurveOffset,
 						   std::vector<nifly::Edge>* badEdges = nullptr,
 						   const std::function<bool(const nifly::Edge&)>& splitEdge = {},
-						   std::vector<nifly::Edge>* parentEdges = nullptr);
+						   std::vector<nifly::Edge>* parentEdges = nullptr,
+						   const std::vector<nifly::Triangle>* uniformTriangles = nullptr);
 
 	bool IsVertexOnBoundary(nifly::NiShape* shape, int vi);
 	bool PointsHaveDifferingWeightsOrDiffs(nifly::NiShape* shape1, int p1, nifly::NiShape* shape2, int p2);

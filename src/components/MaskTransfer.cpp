@@ -4,7 +4,7 @@ See the included LICENSE file
 */
 
 #include "MaskTransfer.h"
-#include "utils/AABBTree.h"
+#include "utils/TriangleQuery.h"
 
 #include <algorithm>
 
@@ -34,17 +34,13 @@ void MaskTransfer::CopyMask(const std::vector<Vector3>& sourceVerts,
 	if (tris.empty())
 		return;
 
-	// The tree stays empty with fewer facets than its minimum leaf size
-	const uint32_t nTris = static_cast<uint32_t>(tris.size());
-	AABBTree bvh(const_cast<Vector3*>(sourceVerts.data()), tris.data(), nTris, 100, std::min<uint32_t>(nTris, 2));
-	std::vector<AABBTriangleDistanceData> triDistanceData;
-	AABBTree::BuildTriangleDistanceData(sourceVerts.data(), tris.data(), nTris, triDistanceData);
+	TriangleQuery bvh(sourceVerts, tris);
 
 	for (size_t i = 0; i < targetVerts.size(); i++) {
 		Vector3 origin = targetVerts[i];
 		uint32_t facet = 0;
 		Vector3 closestPoint;
-		if (!bvh.ClosestFacetInSphere(origin, maxDistance, facet, &closestPoint, &triDistanceData) || facet >= tris.size())
+		if (!bvh.Closest(origin, maxDistance, facet, closestPoint) || facet >= tris.size())
 			continue;
 
 		const Triangle& t = tris[facet];
