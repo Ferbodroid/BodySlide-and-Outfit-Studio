@@ -95,7 +95,8 @@ std::vector<nifly::Vector3> BreastDeltas(const std::vector<nifly::Vector3>& rest
                                          const std::vector<nifly::Vector3>& cover,
                                          const std::vector<nifly::Triangle>& coverTris,
                                          const ContactMorphOptions& options,
-                                         const ContactSurface* patch = nullptr);
+                                         const ContactSurface* patch = nullptr,
+                                         const nifly::Vector3& up = {0, 0, 1});
 
 // Find the upper rim of a sleeve or stocking on the rest mesh. Evaluate its displacement
 // on the active shape, returning an empty vector when no complete, close-fitting rim is found.

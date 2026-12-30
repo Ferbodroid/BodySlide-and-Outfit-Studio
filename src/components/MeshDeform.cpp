@@ -537,7 +537,8 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
                                   const std::vector<Vector3>& cover,
                                   const std::vector<Triangle>& coverTris,
                                   const ContactMorphOptions& options,
-                                  const ContactSurface* patch) {
+                                  const ContactSurface* patch,
+                                  const Vector3& up) {
     if (patch && !ValidSurface(*patch, body.size()))
         return {};
     if (restBody.size() != body.size() || body.empty() || triangles.empty() || weights.empty())
@@ -629,16 +630,41 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
         const float press = std::clamp(surface / (3 * covered), 0.4f, 1.35f);
         const float budget = loss * press * 0.75f * options.bulge / ContactMorphOptions().bulge;
         const float swell = gain > 0 ? std::min(1.0f, budget / gain) : 0.0f;
+        // A narrow band carries more load at its edge than a full cup.
+        // Fade this correction out between half and three-quarter coverage.
+        const float strap = surface > 0 ? SmoothStep((0.75f - covered / surface) / 0.25f) : 0.f;
         // Keep fine detail moving along one direction near the tip.
         result.resize(points.size());
         for (size_t i = 0; i < points.size(); i++) {
-            if (weight(i) == 0.0f)
+            const float tissue = weight(i);
+            if (tissue == 0.0f)
                 continue;
             const auto rest = patch ? (restBody[patch->parents[i].p1] + restBody[patch->parents[i].p2]) * .5f : restBody[i];
             const float distance = rest.DistanceTo(restBody[side.tip]) / side.radius;
             const float blend = direction.IsZero(true) ? 0.0f : SmoothStep((0.25f - distance) / 0.12f);
             const Vector3 delta = morph.deltas[i] * (1 - blend) + direction * (morph.offsets[i] * blend);
-            result[i] += delta * (weight(i) * (morph.offsets[i] < 0 ? press : swell));
+            float response = morph.offsets[i] < 0 ? press : swell;
+            if (strap > 0) {
+                // Measure on the rest surface so presets do not move the transition.
+                const float height = (rest - restBody[side.tip]).dot(up) / side.radius;
+                // Keep contact at the upper attachment, but fade the swell
+                // sooner where the strap leaves soft tissue for the chest wall.
+                float support;
+                if (morph.offsets[i] < 0) {
+                    support = SmoothStep((0.8f - height) / 0.45f);
+                    if (height < 0 && -morph.offsets[i] < options.depth) {
+                        // On the underside, reach the same depth over a quarter
+                        // of the usual width without a step at the contact edge.
+                        const float u = 4 * morph.edgeDistance[i] / std::max(contact.depthWidth, 1e-3f);
+                        const float narrow = options.depth * (1 - std::exp(-u * u));
+                        support += SmoothStep(-height / 0.5f) * (narrow / -morph.offsets[i] - 1);
+                    }
+                }
+                else
+                    support = tissue * SmoothStep((0.65f - height) / 0.45f);
+                response *= 1 + strap * (support - 1);
+            }
+            result[i] += delta * (tissue * response);
         }
     }
     return result;

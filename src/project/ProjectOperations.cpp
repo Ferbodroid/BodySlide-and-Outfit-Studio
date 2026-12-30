@@ -1454,6 +1454,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     const auto bodyToGlobal = ConformTransform(project, body);
     if (std::fabs(bodyToGlobal.scale) < 1e-8f)
         return OpResult::Fail("The reference has zero scale.");
+    const Vector3 up = bodyToGlobal.rotation[2] * (bodyToGlobal.scale < 0 ? -1.f : 1.f);
     const auto globalToBody = bodyToGlobal.InverseTransform();
     auto toBody = [&](NiShape* shape) {
         return globalToBody.ComposeTransforms(ConformTransform(project, shape));
@@ -1599,7 +1600,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             }
         }
         else if (area == SqueezeArea::Breasts) {
-            sourceDeltas = MeshDeform::BreastDeltas(restBody, bodyVerts, bodyTris, bones, coverVerts, coverTris, options, patch);
+            sourceDeltas = MeshDeform::BreastDeltas(restBody, bodyVerts, bodyTris, bones, coverVerts, coverTris, options, patch, up);
             if (sourceDeltas.empty())
                 return OpResult::Fail("No contact with a breast region. Check the reference breast weights and the selected shapes.");
         }
@@ -1719,7 +1720,6 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     if (adjust) {
         if (!std::isfinite(options.upperBulge) || !std::isfinite(options.lowerBulge) || options.upperBulge < 0 || options.lowerBulge < 0)
             return OpResult::Fail("Invalid bulge multiplier.");
-        const Vector3 up = bodyToGlobal.rotation[2] * (bodyToGlobal.scale < 0 ? -1.f : 1.f);
         bulge = SqueezeBulges(surface, normals, sourceDeltas, coverVerts, coverTris, up, options);
     }
     auto motion = MeshDeform::SampleContactDeltas(surface, faces, sourceDeltas, surface, radius, bulge);

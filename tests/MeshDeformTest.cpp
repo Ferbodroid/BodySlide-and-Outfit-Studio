@@ -122,6 +122,50 @@ TEST_CASE("Automatic breast squeeze separates contact, bone influence and outwar
     CHECK(solve(rest).empty());
 }
 
+TEST_CASE("Breast squeeze follows narrow bands and fades at the upper strap attachment", "[MeshDeform][Squeeze]") {
+    std::vector<Vector3> body, garment;
+    std::vector<Triangle> tris, cloth;
+    MakeGrid(24, 0.5f, body, tris);
+    std::unordered_map<uint16_t, float> weights;
+    for (uint16_t i = 0; i < body.size(); ++i)
+        weights[i] = 1.f;
+    MeshAnalysis::BoneWeightMap bones{{"L Breast01", &weights}};
+    MeshDeform::ContactMorphOptions options;
+    auto solve = [&](Vector3 up) {
+        auto d = MeshDeform::BreastDeltas(body, body, tris, bones, garment, cloth, options, nullptr, up);
+        REQUIRE(d.size() == body.size());
+        return d;
+    };
+
+    // Identical strips above and below the center. Reverse world up in
+    // reference coordinates to exchange their roles without changing contact.
+    for (float y : {3.5f, 8.5f}) {
+        auto i = static_cast<uint16_t>(garment.size());
+        for (float dy : {-0.2f, 0.2f})
+            for (float x : {4.f, 8.f})
+                garment.emplace_back(x, y + dy, 0.1f);
+        cloth.emplace_back(i, i + 1, i + 2);
+        cloth.emplace_back(i + 1, i + 3, i + 2);
+    }
+    const auto ordinary = solve({0, 0, 1});
+    const auto upright = solve({0, 1, 0});
+    const auto reversed = solve({0, -1, 0});
+    const int lower = 7 * 25 + 12, upper = 17 * 25 + 12;
+    CHECK(upright[lower].length() > ordinary[lower].length());
+    CHECK(upright[upper].length() < ordinary[upper].length());
+    CHECK(upright[upper].dot(ordinary[upper]) > 0);
+    CHECK(reversed[lower].length() < ordinary[lower].length());
+    CHECK(reversed[upper].length() > ordinary[upper].length());
+    CHECK(upright[12 * 25 + 12].dot(upright[lower]) <= 0);
+
+    // A fully covered cup should retain its existing pressure profile.
+    garment = body;
+    cloth = tris;
+    for (auto& v : garment)
+        v.z += .1f;
+    CHECK(solve({0, 1, 0}) == solve({0, -1, 0}));
+}
+
 TEST_CASE("Breast followers correct crossings without restoring every positive gap", "[MeshDeform][Squeeze]") {
     std::vector<Vector3> body;
     std::vector<Triangle> tris;
