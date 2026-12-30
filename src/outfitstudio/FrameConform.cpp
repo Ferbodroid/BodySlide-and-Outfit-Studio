@@ -319,10 +319,12 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     area->Append(_("Automatic breasts"));
     area->Append(_("Lattice"));
     area->SetSelection(0);
-    area->SetToolTip(_("Automatic breasts uses breast bone weights to limit compression to the cups. "
+    area->SetToolTip(_("Masks apply per vertex in every mode. Unpainted shapes remain available. "
+                       "Whole surface uses fully available triangles. Unmasked area also includes the free part of partially masked triangles. "
+                       "Automatic breasts uses breast bone weights to limit compression to the cups. "
                        "Automatic cuffs finds the top of sleeves and stockings using upper arm or thigh weights. "
                        "Lattice fits a box around the pressing shapes and limits the spread of contact. "
-                       "Open edges uses twice the depth falloff width. For manual control, mask everything except the pressing area."));
+                       "Open edges uses twice the depth falloff width around the original garment edges."));
     fields->Add(area, 0, wxEXPAND);
     auto field = [&](const wxString& label, double value, double minimum) {
         fields->Add(new wxStaticText(&dlg, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL);

@@ -901,17 +901,23 @@ TEST_CASE("Squeeze respects shape transforms, masks and missing contact", "[Outf
     mask[0] = 1.0f;
     mask[1] = 0.5f;
     REQUIRE(MaskOps::SetMask(*body, mask));
-    mask.assign(skirt->nVerts, 0.0f);
-    mask[0] = 1.0f;
-    REQUIRE(MaskOps::SetMask(*skirt, mask));
-
     MeshDeform::ContactMorphOptions options;
     REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 2.5f, state).ok);
     REQUIRE(state.usss.size() == 2);
     CHECK_FALSE(state.usss[0].restDiffs.count(0));
-    CHECK_FALSE(state.usss[1].restDiffs.count(0));
     CHECK(std::fabs(state.usss[0].restDiffs.at(1).z) == Catch::Approx(options.depth / 2));
     CHECK(state.usss[1].restDiffs.at(16).z == Catch::Approx(state.usss[0].restDiffs.at(1).z));
+
+    // Locking a pressing corner also removes its contribution near the body mask.
+    mask.assign(skirt->nVerts, 0.0f);
+    mask[0] = 1.0f;
+    REQUIRE(MaskOps::SetMask(*skirt, mask));
+
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 2.5f, state).ok);
+    REQUIRE(state.usss.size() == 2);
+    CHECK_FALSE(state.usss[0].restDiffs.count(0));
+    CHECK_FALSE(state.usss[1].restDiffs.count(0));
+    CHECK_FALSE(state.usss[0].restDiffs.count(1));
     body->MaskFill(1.0f);
     CHECK_FALSE(f.ops.PrepareSqueeze({f.skirt}, {}, options, 2.5f, state).ok);
     CHECK(state.usss.empty());
@@ -969,6 +975,17 @@ static void CheckPatchOptions(ProjectFixture& f, NiShape* shape, SqueezeArea are
     solve(nullptr);
     CHECK(state.usss.front().restDiffs == ordinary.front().restDiffs);
     CHECK(state.usss.back().restDiffs == ordinary.back().restDiffs);
+
+    // All modes must filter the pressing shape even when it isn't a follower.
+    auto* mesh = f.host.GetShapeMesh(shape->name.get());
+    REQUIRE(mesh);
+    const std::vector<float> original(mesh->mask.get(), mesh->mask.get() + mesh->nVerts);
+    mesh->MaskFill(1.f);
+    for (auto* patch : {&plan, static_cast<SqueezePatch*>(nullptr)}) {
+        CHECK_FALSE(f.ops.PrepareSqueeze({shape}, {}, options, 1.5f, state, area, patch).ok);
+        CHECK(state.usss.empty());
+    }
+    REQUIRE(MaskOps::SetMask(*mesh, original));
 }
 
 TEST_CASE("A squeeze skin patch retains the reference data and saves without the body", "[OutfitProject][Squeeze]") {
@@ -1569,6 +1586,21 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
         f.project.GetWorkAnim()->SetWeights("Limbs", "L Thigh", upper);
         f.project.GetWorkAnim()->SetWeights("Limbs", "L Calf", lower);
         CheckPatchOptions(f, band, SqueezeArea::Cuffs);
+        auto* mesh = f.host.GetShapeMesh("Band");
+        std::vector<float> mask(vertices.size());
+        for (size_t i = 0; i < mask.size(); ++i)
+            mask[i] = vertices[i].x > 1.f ? 1.f : 0.f;
+        REQUIRE(MaskOps::SetMask(*mesh, mask));
+        for (bool usePatch : {false, true}) {
+            SqueezePatch plan;
+            UndoStateProject edit;
+            REQUIRE(f.ops.PrepareSqueeze({band}, {band}, {}, 1.5f, edit, SqueezeArea::Cuffs, usePatch ? &plan : nullptr).ok);
+            REQUIRE(edit.usss.size() == 2);
+            CHECK_FALSE(edit.usss.front().restDiffs.count(12 * 32));
+            CHECK(edit.usss.front().restDiffs.count(12 * 32 + 16));
+            CHECK_FALSE(edit.usss.back().restDiffs.count(2 * 32));
+        }
+        mesh->MaskFill(0);
     }
 
     SqueezeLattice cage;
@@ -1685,8 +1717,8 @@ TEST_CASE("Squeeze pressure can come from the border or a painted area", "[Outfi
     CHECK(state.usss.at(0).restDiffs.count(0));
     CHECK_FALSE(state.usss.at(0).restDiffs.count(60));
 
-    CHECK_FALSE(prepare(SqueezeArea::Unmasked));
-    CHECK(state.usss.empty());
+    REQUIRE(prepare(SqueezeArea::Unmasked));
+    CHECK(state.usss.at(0).restDiffs.count(60));
     Mesh* skirt = f.host.GetShapeMesh("Skirt");
     REQUIRE(skirt);
     std::vector<float> mask(skirt->nVerts, 1.0f);
@@ -1698,6 +1730,129 @@ TEST_CASE("Squeeze pressure can come from the border or a painted area", "[Outfi
     skirt->MaskFill(1.0f);
     CHECK_FALSE(prepare(SqueezeArea::Unmasked));
     CHECK(state.usss.empty());
+}
+
+TEST_CASE("A single masked pressure vertex stays locked through smoothing", "[OutfitProject][Squeeze]") {
+    const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::OpenEdges, SqueezeArea::Unmasked, SqueezeArea::Lattice, SqueezeArea::Breasts);
+    const bool patch = GENERATE(false, true);
+    ProjectFixture f(.1f);
+    if (area == SqueezeArea::Breasts) {
+        f.project.AddCustomBoneRef("L Breast01", "", nifly::MatTransform());
+        std::unordered_map<uint16_t, float> weights;
+        for (uint16_t i = 0; i < f.body->GetNumVertices(); ++i)
+            weights[i] = 1.f;
+        f.project.GetWorkAnim()->SetWeights("Body", "L Breast01", weights);
+    }
+    MeshDeform::ContactMorphOptions options;
+    options.depth = .3f;
+    options.depthWidth = 2.5f;
+    options.affectBody = true;
+    UndoStateProject state;
+    SqueezePatch plan;
+    auto solve = [&]() {
+        auto result = f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 2.5f, state, area, patch ? &plan : nullptr);
+        INFO(result.error);
+        REQUIRE(result.ok);
+        REQUIRE(state.usss.size() == 2);
+    };
+    solve();
+    REQUIRE(state.usss.front().restDiffs.count(60));
+    REQUIRE(state.usss.back().restDiffs.count(24));
+    auto* other = f.project.DuplicateShape(f.skirt, "Other");
+    REQUIRE(other);
+    f.host.BuildMeshes();
+    auto* mesh = f.host.GetShapeMesh("Skirt");
+    REQUIRE(mesh);
+    std::vector<float> mask(mesh->nVerts);
+    mask[24] = 1; // Directly above reference vertex 60.
+    REQUIRE(MaskOps::SetMask(*mesh, mask));
+    solve();
+    CHECK_FALSE(state.usss.back().restDiffs.count(24));
+    CHECK_FALSE(state.usss.front().restDiffs.count(60));
+    CHECK_FALSE(plan.bodyDiffs.count(60));
+    if (patch)
+        CHECK(plan.pressure.at(60) == 0);
+
+    // An overlapping piece is free to press at the same point.
+    REQUIRE(f.ops.PrepareSqueeze({f.skirt, other}, {f.skirt}, options, 2.5f, state, area, patch ? &plan : nullptr).ok);
+    REQUIRE(state.usss.size() == 2);
+    CHECK(state.usss.front().restDiffs.count(60));
+    CHECK_FALSE(state.usss.back().restDiffs.count(24));
+}
+
+TEST_CASE("Squeeze accepts masked and unpainted pressure shapes together", "[OutfitProject][Squeeze]") {
+    const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::Unmasked, SqueezeArea::OpenEdges, SqueezeArea::Lattice);
+    const bool patch = GENERATE(false, true);
+    ProjectFixture f(.1f);
+    auto* nif = f.project.GetWorkNif();
+    auto* band = f.project.DuplicateShape(f.skirt, "Band");
+    REQUIRE(band);
+    auto verts = *nif->GetVertsForShape(band);
+    for (auto& v : verts)
+        v.x = 7 + .2f * v.x;
+    nif->SetVertsForShape(band, verts);
+    f.host.BuildMeshes();
+    auto* mesh = f.host.GetShapeMesh("Skirt");
+    REQUIRE(mesh);
+    std::vector<float> mask(mesh->nVerts);
+    for (int i = 0; i < mesh->nVerts; ++i)
+        mask[i] = i % 7 >= 2 ? 1.f : 0.f;
+    REQUIRE(MaskOps::SetMask(*mesh, mask));
+    MeshDeform::ContactMorphOptions options;
+    options.depth = .3f;
+    options.depthWidth = .6f;
+    options.smoothing = 0;
+    options.bulge = 0;
+    UndoStateProject state;
+    SqueezePatch plan;
+    auto solve = [&](const std::vector<NiShape*>& shapes) {
+        auto result = f.ops.PrepareSqueeze(shapes, {}, options, .6f, state, area, patch ? &plan : nullptr);
+        INFO(result.error);
+        REQUIRE(result.ok);
+        REQUIRE(state.usss.size() == 1);
+    };
+    solve({f.skirt, band});
+    const auto& pressure = state.usss.front().restDiffs;
+    CHECK(pressure.count(56)); // x = 1, free strip of Skirt
+    CHECK_FALSE(pressure.count(60)); // x = 5, masked on Skirt
+    CHECK(pressure.count(63)); // x = 8, unpainted Band
+    mesh->MaskFill(1.f);
+    solve({band});
+    const auto bandOnly = state.usss.front().restDiffs;
+    const auto bandPatch = plan.deltas;
+    solve({f.skirt, band});
+    CHECK(state.usss.front().restDiffs == bandOnly);
+    CHECK(plan.deltas == bandPatch);
+}
+
+TEST_CASE("A masked shape cannot change the skin patch slot", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(.1f);
+    auto* nif = f.project.GetWorkNif();
+    auto* band = f.project.DuplicateShape(f.skirt, "Band");
+    REQUIRE(band);
+    auto verts = *nif->GetVertsForShape(band);
+    for (auto& v : verts)
+        v.x = 4 + .2f * v.x;
+    nif->SetVertsForShape(band, verts);
+    nifly::NiVector<nifly::BSDismemberSkinInstance::PartitionInfo> slot(1);
+    slot[0].partID = 34;
+    nif->SetShapePartitions(band, slot, std::vector<int>(band->GetNumTriangles(), 0));
+    slot[0].partID = 32;
+    nif->SetShapePartitions(f.skirt, slot, std::vector<int>(f.skirt->GetNumTriangles(), 0));
+    f.host.BuildMeshes();
+    f.host.GetShapeMesh("Skirt")->MaskFill(1.f);
+    UndoStateProject state;
+    SqueezePatch plan;
+    const std::vector<NiShape*> shapes{f.skirt, band};
+    MeshDeform::ContactMorphOptions options;
+    options.bulge = 0;
+    options.smoothing = 0;
+    REQUIRE(f.ops.PrepareSqueeze(shapes, {}, options, 1.f, state, SqueezeArea::Unmasked, &plan).ok);
+    REQUIRE(f.ops.CreateSqueezePatch(state, plan, "Press", shapes).ok);
+    std::vector<int> assignments;
+    REQUIRE(nif->GetShapePartitions(nif->FindBlockByName<NiShape>("Press Skin"), slot, assignments));
+    REQUIRE(slot.size() == 1);
+    CHECK(slot[0].partID == 34);
 }
 
 TEST_CASE("Fixing clipping leaves masked vertices alone", "[OutfitProject]") {

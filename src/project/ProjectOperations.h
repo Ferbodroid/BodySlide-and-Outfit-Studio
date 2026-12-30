@@ -96,6 +96,8 @@ struct SqueezePatch {
     std::unordered_map<int, nifly::Vector3> bodyDiffs;
     // Signed movement before the optional lift, for the heatmap.
     std::vector<float> pressure;
+    // Only contributing faces may supply the accessory slot, in pressing shape order.
+    std::vector<std::vector<bool>> pressingFaces;
 };
 
 enum class ClippingFixMode { Shapes, Sliders };
@@ -423,7 +425,7 @@ public:
                             SqueezePatch* skinPatch = nullptr,
                             SqueezeLattice* lattice = nullptr);
 
-    // Create a slider on the skin patch and its followers, leaving the reference untouched.
+    // Create a slider on the skin patch, its followers and optionally the reference.
     OpResult CreateSqueezePatch(UndoStateProject& state, const SqueezePatch& plan, const std::string& sliderName, const std::vector<nifly::NiShape*>& covers);
     void ApplySqueezePatch(UndoStateProject& state, bool undo);
 

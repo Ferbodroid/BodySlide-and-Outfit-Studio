@@ -6,6 +6,7 @@ See the included LICENSE file
 #include "ProjectOperations.h"
 #include "components/ClippingFixer.h"
 #include "components/MaskOps.h"
+#include "components/MaskTransfer.h"
 #include "components/StarfieldSpace.h"
 #include "components/WeightNorm.h"
 
@@ -1321,6 +1322,115 @@ static OpResult RecessSqueezeBody(SqueezePatch& patch, const std::vector<Vector3
     return {};
 }
 
+struct SqueezeSource {
+    std::vector<Vector3> vertices;
+    std::vector<Triangle> triangles;
+    std::vector<float> weights;
+};
+
+// Removing masked faces stops direct contact, but smoothing can still
+// cross a locked vertex. Protect its nearest skin samples
+// unless another pressing piece has a free vertex there.
+static std::vector<bool> SqueezeLocks(std::vector<SqueezeSource>& sources, const std::vector<Vector3>& points, float reach) {
+    if (std::none_of(sources.begin(), sources.end(), [](const SqueezeSource& s) {
+            return std::find(s.weights.begin(), s.weights.end(), 0.f) != s.weights.end();
+        }))
+        return {};
+
+    std::vector<bool> locked(points.size()), allowed(points.size()), matched;
+    std::vector<float> transferred;
+    for (auto& source : sources) {
+        if (source.weights.empty())
+            source.weights.assign(source.vertices.size(), 1.f);
+        MaskTransfer::CopyMask(source.vertices, source.triangles, source.weights, points, reach, transferred, matched);
+        for (size_t i = 0; i < points.size(); ++i)
+            if (matched[i])
+                (transferred[i] > 0 ? allowed : locked)[i] = true;
+    }
+    for (size_t i = 0; i < points.size(); ++i)
+        locked[i] = locked[i] && !allowed[i];
+    return locked;
+}
+
+// Filter the pressure source before fitting a lattice, finding a cuff or
+// testing contact. Keep the follower mesh and its indices intact.
+static bool SqueezeSurface(std::vector<Vector3>& verts, std::vector<Triangle>& tris, std::vector<Vector3>& rest,
+                           std::vector<float> weights, SqueezeArea area, const MeshDeform::ContactMorphOptions& options,
+                           std::vector<bool>& selected, std::vector<SqueezeSource>& sources) {
+    // A mask boundary must not create an artificial open edge.
+    std::vector<bool> rim;
+    if (area == SqueezeArea::OpenEdges)
+        rim = MeshAnalysis::NearOpenEdges(verts, tris, 2 * options.depthWidth, options.weldDistance);
+
+    std::vector<Vector3> points, restPoints;
+    std::vector<Triangle> faces;
+    std::vector<int> indices(verts.size(), -1);
+    std::unordered_map<Edge, uint16_t> midpoints;
+    auto vertex = [&](uint16_t v) {
+        if (indices[v] < 0) {
+            indices[v] = static_cast<int>(points.size());
+            points.push_back(verts[v]);
+            if (!rest.empty())
+                restPoints.push_back(rest[v]);
+        }
+        return static_cast<uint16_t>(indices[v]);
+    };
+    auto midpoint = [&](uint16_t a, uint16_t b) {
+        auto [it, added] = midpoints.emplace(PatchEdge(a, b), static_cast<uint16_t>(points.size()));
+        if (added)
+            points.push_back((verts[a] + verts[b]) * .5f);
+        return it->second;
+    };
+    auto unmasked = [&](uint16_t v) { return weights.empty() || weights[v] > 0; };
+    selected.resize(tris.size());
+    for (size_t i = 0; i < tris.size(); ++i) {
+        const auto& t = tris[i];
+        if (std::max({t.p1, t.p2, t.p3}) >= verts.size())
+            return false;
+        if (!rim.empty() && !rim[t.p1] && !rim[t.p2] && !rim[t.p3])
+            continue;
+        if (area == SqueezeArea::Cuffs) {
+            // Find the true rim on the complete sleeve. Removing a masked
+            // arc would break the ring or make the cut look like a new hem.
+            selected[i] = unmasked(t.p1) || unmasked(t.p2) || unmasked(t.p3);
+            for (auto v : {t.p1, t.p2, t.p3})
+                vertex(v);
+            continue;
+        }
+        if (area != SqueezeArea::Unmasked && (!unmasked(t.p1) || !unmasked(t.p2) || !unmasked(t.p3)))
+            continue;
+        // Use complete free faces for automatic detection. Unmasked area
+        // also supports a single free vertex by cutting mixed edges in
+        // half, so the masked corners themselves never supply contact.
+        uint16_t polygon[4];
+        int count = 0;
+        auto previous = t.p3;
+        for (auto v : {t.p1, t.p2, t.p3}) {
+            if (area == SqueezeArea::Unmasked && unmasked(previous) != unmasked(v))
+                polygon[count++] = midpoint(previous, v);
+            if (unmasked(v))
+                polygon[count++] = vertex(v);
+            previous = v;
+        }
+        if (points.size() > UINT16_MAX)
+            return false;
+        if (count < 3)
+            continue;
+        selected[i] = true;
+        faces.emplace_back(polygon[0], polygon[1], polygon[2]);
+        if (count == 4)
+            faces.emplace_back(polygon[0], polygon[2], polygon[3]);
+    }
+    if (area == SqueezeArea::Cuffs && std::none_of(selected.begin(), selected.end(), [](bool used) { return used; }))
+        points.clear();
+    if (!points.empty())
+        sources.push_back({std::move(verts), std::move(tris), std::move(weights)});
+    verts = std::move(points);
+    tris = std::move(faces);
+    rest = std::move(restPoints);
+    return true;
+}
+
 OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
                                           const std::vector<NiShape*>& followers,
                                           const MeshDeform::ContactMorphOptions& options,
@@ -1353,7 +1463,12 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     project.GetMorphedVerts(body, bodyVerts);
     body->GetTriangles(bodyTris);
     std::vector<Vector3> restBody, sourceDeltas;
-    std::vector<std::pair<std::vector<Vector3>, std::vector<Vector3>>> cuffs;
+    struct Cuff {
+        NiShape* shape;
+        std::vector<Vector3> rest, active;
+    };
+    std::vector<Cuff> cuffs;
+    std::vector<SqueezeSource> sources;
     std::vector<bool> limb;
     MeshAnalysis::BoneWeightMap bones;
     if (area == SqueezeArea::Cuffs || area == SqueezeArea::Breasts) {
@@ -1375,64 +1490,33 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         std::vector<Triangle> tris;
         shape->GetTriangles(tris);
 
+        auto* mesh = GetMesh(shape->name.get());
+        if (!mesh || static_cast<size_t>(mesh->nVerts) != verts.size())
+            return OpResult::Fail("Missing or outdated mesh for " + shape->name.get());
+        std::vector<Vector3> rest;
         if (area == SqueezeArea::Cuffs) {
-            std::vector<Vector3> rest;
             project.GetWorkNif()->GetVertsForShape(shape, rest);
             if (rest.size() != verts.size())
                 return OpResult::Fail("Missing rest mesh for " + shape->name.get());
-            std::vector<bool> used(rest.size());
-            for (const auto& t : tris) {
-                if (std::max({t.p1, t.p2, t.p3}) >= rest.size())
-                    return OpResult::Fail("Invalid triangle on " + shape->name.get());
-                used[t.p1] = used[t.p2] = used[t.p3] = true;
-            }
-            size_t count = 0;
-            for (size_t i = 0; i < rest.size(); i++) {
-                if (used[i]) {
-                    rest[count] = transform.ApplyTransform(rest[i]);
-                    verts[count++] = verts[i];
-                }
-            }
-            rest.resize(count);
-            verts.resize(count);
-            cuffs.emplace_back(std::move(rest), std::move(verts));
+        }
+        std::vector<bool> selected;
+        if (!SqueezeSurface(verts, tris, rest, MaskOps::FixWeights(mesh), area, options, selected, sources))
+            return OpResult::Fail("Invalid triangles or more than 65535 pressure vertices on " + shape->name.get());
+        if (skinPatch)
+            skinPatch->pressingFaces.push_back(std::move(selected));
+        if (verts.empty())
             continue;
+        if (area == SqueezeArea::Cuffs) {
+            for (auto& v : rest)
+                v = transform.ApplyTransform(v);
+            cuffs.push_back({shape, std::move(rest), std::move(verts)});
         }
-
-        // Restrict the pressure source only. The entire garment can still follow the result.
-        const bool fitLattice = area == SqueezeArea::Lattice;
-        if (fitLattice || area == SqueezeArea::OpenEdges || area == SqueezeArea::Unmasked) {
-            std::vector<bool> selected;
-            if (area == SqueezeArea::OpenEdges) {
-                // A band needs room to reach full depth between its two falloffs.
-                selected = MeshAnalysis::NearOpenEdges(verts, tris, 2 * options.depthWidth, options.weldDistance);
-            }
-            else {
-                auto* mesh = GetMesh(shape->name.get());
-                if (!mesh || static_cast<size_t>(mesh->nVerts) != verts.size())
-                    return OpResult::Fail("Missing or outdated mesh for " + shape->name.get());
-                const auto weights = MaskOps::FixWeights(mesh);
-                if (!fitLattice && weights.empty())
-                    return OpResult::Fail("Mask the parts that should not press into the reference on " + shape->name.get());
-                for (float w : weights)
-                    selected.push_back(w > 0.0f);
-            }
-            tris.erase(std::remove_if(tris.begin(), tris.end(), [&](const Triangle& t) {
-                if (selected.empty() || std::max({t.p1, t.p2, t.p3}) >= selected.size())
-                    return false; // No mask, or an invalid triangle for AppendSurface to report.
-                // A masked corner must not enlarge the fitted cage.
-                if (fitLattice)
-                    return !selected[t.p1] || !selected[t.p2] || !selected[t.p3];
-                return !selected[t.p1] && !selected[t.p2] && !selected[t.p3];
-            }), tris.end());
-            if (fitLattice && tris.empty())
-                continue;
-            if (tris.empty())
-                return OpResult::Fail("No pressure area on " + shape->name.get() + ". For a closed shape, use a mask or the whole surface.");
-        }
-        if (!MeshAnalysis::AppendSurface(verts, tris, coverVerts, coverTris))
-            return OpResult::Fail("Invalid triangles or more than 65535 vertices in the pressing shapes.");
+        else if (!MeshAnalysis::AppendSurface(verts, tris, coverVerts, coverTris))
+            return OpResult::Fail("More than 65535 vertices in the pressing surfaces.");
     }
+    if (coverTris.empty() && cuffs.empty())
+        return OpResult::Fail(area == SqueezeArea::OpenEdges ? "No unmasked open edges. Check the masks or use Whole surface."
+                                                              : "No pressure area. Unmask a pressing surface on at least one shape.");
 
     SqueezeLattice defaults;
     auto& cage = lattice ? *lattice : defaults;
@@ -1442,27 +1526,11 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     const auto bodyWeights = MaskOps::FixWeights(reference);
     std::vector<float> influence;
     if (area == SqueezeArea::Lattice) {
-        if (coverTris.empty())
-            return OpResult::Fail("Unmask a pressing surface to fit the lattice.");
         if (!std::isfinite(cage.expansion) || cage.expansion < 0 || !std::isfinite(cage.falloff) || cage.falloff <= 0)
             return OpResult::Fail("Select a pressing surface and a positive lattice falloff.");
         for (const auto& t : bodyTris)
             if (std::max({t.p1, t.p2, t.p3}) >= bodyVerts.size())
                 return OpResult::Fail("Invalid triangle in the reference.");
-        // Loose vertices must neither enlarge the cage nor vote for another limb.
-        std::vector<int> index(coverVerts.size(), -1);
-        std::vector<Vector3> surface;
-        for (auto& t : coverTris) {
-            for (auto* v : {&t.p1, &t.p2, &t.p3}) {
-                auto& mapped = index[*v];
-                if (mapped < 0) {
-                    mapped = static_cast<int>(surface.size());
-                    surface.push_back(coverVerts[*v]);
-                }
-                *v = static_cast<uint16_t>(mapped);
-            }
-        }
-        coverVerts.swap(surface);
         // Fold only the bounds. Contact and masks stay on their original side.
         AdaptiveShrinkwrap::Grid grid;
         if (cage.mirrorX) {
@@ -1498,14 +1566,36 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         const auto& faces = patch ? patch->triangles : bodyTris;
         if (area == SqueezeArea::Cuffs) {
             sourceDeltas.assign(points.size(), Vector3());
-            limb.clear();
+            limb.assign(points.size(), false);
             for (size_t j = 0; j < cuffs.size(); ++j) {
-                const auto cuff = MeshDeform::CuffDeltas(restBody, bodyVerts, bodyTris, bones, cuffs[j].first, cuffs[j].second, options, &limb, patch);
+                const auto& piece = cuffs[j];
+                const auto& source = sources[j];
+                std::vector<bool> region;
+                const auto cuff = MeshDeform::CuffDeltas(restBody, bodyVerts, bodyTris, bones, piece.rest, piece.active, options, &region, patch);
                 if (cuff.empty())
-                    return OpResult::Fail("No close-fitting upper arm or thigh cuff on " + covers[j]->name.get() + ". Check the reference weights or use Unmasked area.");
-                for (size_t i = 0; i < cuff.size(); i++)
+                    return OpResult::Fail("No close-fitting upper arm or thigh cuff on " + piece.shape->name.get() + ". Check the reference weights or use Unmasked area.");
+                if (!source.weights.empty()) {
+                    // Include exposed skin beyond the rim. Keep each sleeve's
+                    // selection separate until its own pressure is masked.
+                    std::vector<Vector3> samples;
+                    for (size_t i = 0; i < points.size(); ++i)
+                        if (region[i])
+                            samples.push_back(points[i]);
+                    std::vector<bool> matched;
+                    std::vector<float> freedom;
+                    MaskTransfer::CopyMask(source.vertices, source.triangles, source.weights, samples, std::sqrt(FLT_MAX), freedom, matched);
+                    size_t sample = 0;
+                    for (size_t i = 0; i < region.size(); ++i)
+                        if (region[i])
+                            region[i] = freedom[sample++] > 0;
+                }
+                for (size_t i = 0; i < cuff.size(); i++) {
+                    if (!region[i])
+                        continue;
+                    limb[i] = true;
                     if (cuff[i].length2() > sourceDeltas[i].length2())
                         sourceDeltas[i] = cuff[i];
+                }
             }
         }
         else if (area == SqueezeArea::Breasts) {
@@ -1614,6 +1704,13 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     }
     const auto& surface = skinPatch ? fine : bodyVerts;
     const auto& faces = skinPatch ? skinPatch->triangles : bodyTris;
+    const auto locked = isCuff ? std::vector<bool>{} : SqueezeLocks(sources, surface, std::max(options.contactDistance, options.tentDistance));
+    for (size_t i = 0; i < locked.size(); ++i)
+        if (locked[i]) {
+            sourceDeltas[i] = {};
+            if (skinPatch)
+                freedom[i] = 0;
+        }
     const auto& mask = skinPatch ? freedom : bodyWeights;
     std::vector<Vector3> normals;
     if (skinPatch || adjust)
@@ -1626,8 +1723,8 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         bulge = SqueezeBulges(surface, normals, sourceDeltas, coverVerts, coverTris, up, options);
     }
     auto motion = MeshDeform::SampleContactDeltas(surface, faces, sourceDeltas, surface, radius, bulge);
-    for (size_t i = 0; i < limb.size(); ++i)
-        if (!limb[i])
+    for (size_t i = 0; i < motion.size(); ++i)
+        if ((!limb.empty() && !limb[i]) || (!locked.empty() && locked[i]))
             motion[i] = {};
     for (size_t i = 0; i < influence.size(); ++i)
         motion[i] *= influence[i];
@@ -1763,8 +1860,16 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
                 deltas[i] += (lift[t.p1] * h.u + lift[t.p2] * h.v + lift[t.p3] * h.w) * fade;
             }
         }
-        if (isCuff)
+        if (isCuff) {
+            // FitCuff shares edge corrections among moving corners. Locked
+            // corners cannot carry a share of that correction.
+            auto* mesh = GetMesh(shape->name.get());
+            if (mesh && mesh->mask && static_cast<size_t>(mesh->nVerts) == deltas.size())
+                for (size_t i = 0; i < deltas.size(); ++i)
+                    if (mesh->mask[i] >= 1.f)
+                        deltas[i] = {};
             MeshDeform::FitCuff(surface, faces, surfaceDeltas, points, tris, deltas, radius);
+        }
         else if (skinPatch || area == SqueezeArea::Breasts)
             MeshDeform::RestoreClearance(surface, faces, surfaceDeltas, points, deltas, radius, true);
         for (Vector3& delta : deltas)
@@ -1842,7 +1947,7 @@ OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const Sq
     body->GetTriangles(tris);
     std::vector<Vector3> verts;
     nif->GetVertsForShape(body, verts);
-    if (plan.keep.size() != verts.size())
+    if (plan.keep.size() != verts.size() || plan.pressingFaces.size() != covers.size())
         return OpResult::Fail("Prepare the skin patch again on the current reference.");
     std::unordered_map<uint16_t, float> remove;
     for (size_t i = 0; i < verts.size(); i++)
@@ -1854,12 +1959,16 @@ OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const Sq
     // A glove or stocking usually occupies a different slot from the body.
     // Only adopt a slot if the pressing pieces agree on it.
     NiVector<BSDismemberSkinInstance::PartitionInfo> slot;
-    for (auto* cover : covers) {
+    for (size_t j = 0; j < covers.size(); ++j) {
+        const auto& selected = plan.pressingFaces[j];
         NiVector<BSDismemberSkinInstance::PartitionInfo> parts;
         std::vector<int> assignments;
-        if (!nif->GetShapePartitions(cover, parts, assignments))
+        if (!nif->GetShapePartitions(covers[j], parts, assignments))
             continue;
-        for (auto& part : parts) {
+        for (size_t i = 0; i < selected.size() && i < assignments.size(); ++i) {
+            if (!selected[i] || assignments[i] < 0 || static_cast<size_t>(assignments[i]) >= parts.size())
+                continue;
+            auto& part = parts[assignments[i]];
             if (slot.empty())
                 slot.push_back(part);
             else if (slot[0].partID != part.partID)
