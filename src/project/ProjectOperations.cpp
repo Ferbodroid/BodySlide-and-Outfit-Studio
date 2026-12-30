@@ -1200,50 +1200,108 @@ static Edge PatchEdge(uint16_t a, uint16_t b) {
     return a < b ? Edge(a, b) : Edge(b, a);
 }
 
-// Sample each moving edge just once. Only the departure from linear interpolation
-// is needed, so the midpoint inherits the same broad lift as its endpoints.
-static std::vector<float> PatchDetails(SqueezePatch& patch, const std::vector<Vector3>& body, const std::vector<Triangle>& tris,
-                                       const std::vector<Vector3>& normals, const std::vector<Vector3>& source,
-                                       const std::vector<Vector3>& sampled, const std::vector<Vector3>& movement,
-                                       const std::vector<float>& response, const std::vector<MeshDeform::BulgeSample>& bulge,
-                                       float radius, const MeshDeform::ContactMorphOptions& options) {
-    std::vector<Edge> edges;
-    std::vector<Vector3> points;
+// Crop before splitting so the temporary contact mesh also fits 16-bit indices
+// on a dense reference. Leave UV seam copies as separate vertices.
+static bool BuildPatchSurface(SqueezePatch& patch, const std::vector<Triangle>& tris, size_t triangleLimit) {
+    std::vector<uint16_t> local(patch.keep.size());
+    for (size_t i = 0; i < patch.keep.size(); ++i)
+        if (patch.keep[i]) {
+            local[i] = static_cast<uint16_t>(patch.parents.size());
+            patch.parents.emplace_back(i, i);
+        }
+
+    std::unordered_map<Edge, uint16_t> mids;
+    auto midpoint = [&](uint16_t a, uint16_t b) {
+        const auto key = PatchEdge(a, b);
+        auto [it, added] = mids.emplace(key, static_cast<uint16_t>(patch.parents.size()));
+        if (added)
+            patch.parents.push_back(key);
+        return it->second;
+    };
     for (const auto& t : tris) {
-        for (int k = 0; k < 3; ++k) {
-            const auto e = t.GetEdge(k);
-            // On long edges the sampling kernel fades out. Keep linear interpolation there.
-            if (movement[e.p1].IsZero(true) || movement[e.p2].IsZero(true) ||
-                body[e.p1].DistanceTo(body[e.p2]) > 1.5f * radius)
-                continue;
-            const auto key = PatchEdge(e.p1, e.p2);
-            if (patch.detail.emplace(key, Vector3{}).second) {
-                edges.push_back(key);
-                points.push_back((body[e.p1] + body[e.p2]) * .5f);
-            }
+        const auto a = t.p1, b = t.p2, c = t.p3;
+        if (!patch.keep[a] || !patch.keep[b] || !patch.keep[c])
+            continue;
+        const auto ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a);
+        if (patch.parents.size() > NifFile::GetVertexLimit() || patch.triangles.size() + 4 > triangleLimit)
+            return false;
+        patch.triangles.emplace_back(local[a], ab, ca);
+        patch.triangles.emplace_back(local[b], bc, ab);
+        patch.triangles.emplace_back(local[c], ca, bc);
+        patch.triangles.emplace_back(ab, bc, ca);
+    }
+    return !patch.triangles.empty();
+}
+
+// Solve garment contact at half-edge spacing. Retain the broad motion shared
+// with the outfit, and use the fine solution for curvature between samples.
+static std::vector<float> PatchDetails(SqueezePatch& patch, const std::vector<Vector3>& body,
+                                       const std::vector<Vector3>& insetNormals, const std::vector<Vector3>& normals,
+                                       const std::vector<Vector3>& source, const std::vector<Vector3>& movement,
+                                       const std::vector<float>& response, const std::vector<Vector3>& cover,
+                                       const std::vector<Triangle>& coverTris, const Vector3& up, SqueezeArea area,
+                                       float radius, const MeshDeform::ContactMorphOptions& options) {
+    const size_t count = patch.parents.size();
+    std::vector<uint16_t> local(body.size());
+    std::vector<Vector3> points(count), field(count);
+    for (size_t i = 0; i < count; ++i) {
+        const auto [a, b] = patch.parents[i];
+        points[i] = (body[a] + body[b]) * .5f;
+        if (a == b)
+            local[a] = static_cast<uint16_t>(i);
+    }
+    if (area == SqueezeArea::Cuffs || area == SqueezeArea::Breasts) {
+        // Preserve the anatomical solver's region and direction. Resample
+        // its pressure on the fine topology, including both sides of UV seams.
+        for (size_t i = 0; i < count; ++i) {
+            const auto [a, b] = patch.parents[i];
+            field[i] = (source[a] + source[b]) * .5f;
         }
     }
-
-    const auto mid = MeshDeform::SampleContactDeltas(body, tris, source, points, radius, bulge);
+    else
+        field = MeshDeform::MakeContactMorph(points, patch.triangles, cover, coverTris, nullptr, options).deltas;
+    for (size_t i = 0; i < count; ++i) {
+        const auto [a, b] = patch.parents[i];
+        if (!response[a] || !response[b])
+            field[i] = {};
+    }
+    std::vector<MeshDeform::BulgeSample> bulge;
+    if (options.upperBulge != 1 || options.lowerBulge != 1)
+        bulge = SqueezeBulges(points, PatchNormals(points, patch.triangles), field, cover, coverTris, up, options);
+    auto fine = MeshDeform::SampleContactDeltas(points, patch.triangles, field, points, radius, bulge);
+    patch.positions.resize(count);
+    patch.deltas.resize(count);
+    patch.heat.resize(count);
     std::vector<float> recess(body.size());
-    for (size_t i = 0; i < edges.size(); ++i) {
-        const auto a = edges[i].p1, b = edges[i].p2;
+    for (size_t i = 0; i < count; ++i) {
+        const auto [a, b] = patch.parents[i];
+        patch.positions[i] = points[i] - (insetNormals[a] + insetNormals[b]) * (.5f * SqueezePatchInset);
+        auto& delta = patch.deltas[i];
+        delta = (movement[a] + movement[b]) * .5f;
+        patch.heat[i] = (patch.pressure[a] + patch.pressure[b]) * .5f;
+        if (a == b || movement[a].IsZero(true) || movement[b].IsZero(true))
+            continue;
+
         const float weight = std::min(response[a], response[b]);
-        auto& detail = patch.detail.at(edges[i]);
-        detail = (mid[i] - (sampled[a] + sampled[b]) * .5f) * weight;
         Vector3 normal = normals[a] + normals[b];
         normal.Normalize();
-        const float base = (movement[a] + movement[b]).dot(normal) * .5f;
+        const float base = delta.dot(normal);
+        float detail = (fine[i] - (fine[local[a]] + fine[local[b]]) * .5f).dot(normal) * weight;
+        if (patch.heat[i] > 0) {
+            // Round the underlying body chord on the active bulge only.
+            // The idle mesh must stay flat against the reference.
+            const float curve = (body[b] - body[a]).dot(normals[b] - normals[a]) * .125f;
+            detail += std::clamp(curve * weight, 0.f, patch.heat[i]);
+        }
+        patch.heat[i] += detail;
         if (options.compensatePatch || base >= 0) {
             const float limit = options.compensatePatch ? 2 * SqueezePatchInset + options.extraLift : 0;
-            detail += normal * std::max(0.0f, std::min(base, limit) - base - detail.dot(normal));
+            detail = std::max(detail, std::min(base, limit) - base);
         }
-        if (options.affectBody) {
-            // The coarse edge spans the groove. Sink both ends far enough
-            // for its deepest midpoint, without flattening the fine patch.
+        delta += normal * detail;
+        if (options.affectBody && detail < 0)
             for (auto v : {a, b})
-                recess[v] = std::max(recess[v], -detail.dot(normal) / std::max(.5f, normals[v].dot(normal)));
-        }
+                recess[v] = std::max(recess[v], -detail / std::max(.5f, normals[v].dot(normal)));
     }
     return recess;
 }
@@ -1476,17 +1534,14 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     if (skinPatch || adjust)
         normals = PatchNormals(bodyVerts, bodyTris);
     std::vector<MeshDeform::BulgeSample> bulge;
+    const Vector3 up = bodyToGlobal.rotation[2] * (bodyToGlobal.scale < 0 ? -1.f : 1.f);
     if (adjust) {
         if (!std::isfinite(options.upperBulge) || !std::isfinite(options.lowerBulge) || options.upperBulge < 0 || options.lowerBulge < 0)
             return OpResult::Fail("Invalid bulge multiplier.");
-        const Vector3 up = bodyToGlobal.rotation[2] * (bodyToGlobal.scale < 0 ? -1.f : 1.f);
         bulge = SqueezeBulges(bodyVerts, normals, sourceDeltas, coverVerts, coverTris, up, options);
     }
     // Always sample the same signed pressure for the outfit and reference.
     auto bodyDeltas = MeshDeform::SampleContactDeltas(bodyVerts, bodyTris, sourceDeltas, bodyVerts, radius, bulge);
-    std::vector<Vector3> sampled;
-    if (skinPatch)
-        sampled = bodyDeltas;
     for (size_t i = 0; i < limb.size(); i++)
         if (!limb[i])
             bodyDeltas[i] = {};
@@ -1572,7 +1627,22 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     }
 
     if (skinPatch) {
-        auto recess = PatchDetails(*skinPatch, bodyVerts, bodyTris, normals, sourceDeltas, sampled, bodyDeltas, response, bulge, radius, options);
+        if (!BuildPatchSurface(*skinPatch, bodyTris, project.GetWorkNif()->GetTriangleLimit()))
+            return OpResult::Fail("The subdivided patch is empty or exceeds the NIF limits. Select a smaller pressure area.");
+        if (restBody.empty())
+            project.GetWorkNif()->GetVertsForShape(body, restBody);
+        const auto insetNormals = PatchNormals(restBody, bodyTris);
+        auto recess = PatchDetails(*skinPatch, bodyVerts, insetNormals, normals, sourceDeltas, bodyDeltas, response,
+                                   coverVerts, coverTris, up, area, radius, options);
+        auto active = skinPatch->positions;
+        for (size_t i = 0; i < active.size(); ++i) {
+            // Keep the preview at the same precision as the sparse slider.
+            if (skinPatch->deltas[i].IsZero(true))
+                skinPatch->deltas[i] = {};
+            active[i] += skinPatch->deltas[i];
+        }
+        if (MeshAnalysis::CountFlippedTriangles(skinPatch->positions, active, skinPatch->triangles))
+            return OpResult::Fail("Squeeze flips subdivided skin triangles. Reduce depth or bulge, or increase the smoothing radius.");
         if (affectBody) {
             // Share the largest required recess across copies of a split seam.
             for (const auto& seam : MeshAnalysis::CoincidentGroups(bodyVerts, options.weldDistance)) {
@@ -1583,9 +1653,6 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
                     if (response[i] > 0)
                         recess[i] = depth;
             }
-            if (restBody.empty())
-                project.GetWorkNif()->GetVertsForShape(body, restBody);
-            const auto insetNormals = PatchNormals(restBody, bodyTris);
             auto moved = bodyVerts;
             for (const auto& [i, delta] : edit.usss.front().restDiffs) {
                 // Only recess the reference where the patch would cross it.
@@ -1670,42 +1737,35 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     return {};
 }
 
-// Subdivide the cropped patch once. A shared edge adds one midpoint, a split UV seam adds one per copy.
-static void RefineSqueezePatch(OutfitProject& project, NiShape* patch, const std::string& sliderName,
-                               std::vector<float>& mask, const SqueezePatch& plan) {
-    auto* nif = project.GetWorkNif();
+// Reuse mesh refinement for UVs, bones and every existing slider. Its edge
+// iteration order can differ from the contact mesh, so match by source edge.
+static bool RefineSqueezePatch(OutfitProject& project, NiShape* patch, std::vector<float>& mask, const SqueezePatch& plan) {
+    auto mesh = Mesh::CreateFromShape(project.GetWorkNif(), patch->name.get());
     const size_t originalCount = patch->GetNumVertices();
-    const size_t faces = patch->GetNumTriangles();
-    auto mesh = Mesh::CreateFromShape(nif, patch->name.get());
-    if (!mesh || !faces) {
-        wxLogWarning("Could not subdivide skin patch '%s': missing mesh data.", patch->name.get());
-        return;
-    }
-
-    // Check before PrepareRefineMesh assigns 16-bit indices. Count edges only near the limit.
-    bool fits = 4 * faces <= nif->GetTriangleLimit();
-    if (fits && originalCount + 3 * faces > nif->GetVertexLimit()) {
-        std::set<std::pair<uint16_t, uint16_t>> edges;
-        for (int i = 0; i < mesh->nTris; ++i)
-            for (int k = 0; k < 3; ++k) {
-                const auto e = mesh->tris[i].GetEdge(k);
-                edges.emplace(std::min(e.p1, e.p2), std::max(e.p1, e.p2));
-            }
-        fits = originalCount + edges.size() <= nif->GetVertexLimit();
-    }
-    if (!fits) {
-        wxLogWarning("Kept skin patch '%s' unsubdivided to stay within the NIF limits.", patch->name.get());
-        return;
-    }
+    if (!mesh || !originalCount || originalCount > plan.parents.size() || plan.triangles.size() != 4ull * patch->GetNumTriangles())
+        return false;
     mesh->CalcWeldVerts();
     std::vector<bool> all(patch->GetNumVertices(), true);
     UndoStateShape refine;
     // Flat midpoints stay below the idle body as its sliders change.
     std::vector<Edge> parents;
-    if (!project.PrepareRefineMesh(patch, refine, all, mesh->weldVerts, true, nullptr, {}, &parents)) {
-        wxLogWarning("Could not subdivide skin patch '%s'. Check for non-manifold or misoriented edges.", patch->name.get());
-        return;
+    if (!project.PrepareRefineMesh(patch, refine, all, mesh->weldVerts, true, nullptr, {}, &parents)
+        || parents.size() + originalCount != plan.parents.size() || refine.addTris.size() != plan.triangles.size())
+        return false;
+
+    std::unordered_map<Edge, uint16_t> index;
+    for (size_t i = originalCount; i < plan.parents.size(); ++i)
+        index.emplace(plan.parents[i], static_cast<uint16_t>(i));
+    for (size_t i = 0; i < parents.size(); ++i) {
+        const auto [a, b] = parents[i];
+        const auto it = index.find(PatchEdge(plan.parents[a].p1, plan.parents[b].p1));
+        if (it == index.end())
+            return false;
+        refine.addVerts[i].index = it->second;
     }
+    std::sort(refine.addVerts.begin(), refine.addVerts.end(), [](const auto& a, const auto& b) { return a.index < b.index; });
+    for (size_t i = 0; i < refine.addTris.size(); ++i)
+        refine.addTris[i].t = plan.triangles[i];
 
     // Two valid endpoints can have more distinct bones together than the
     // game allows at their midpoint. Leave original body weights alone.
@@ -1723,35 +1783,7 @@ static void RefineSqueezePatch(OutfitProject& project, NiShape* patch, const std
     }
     project.ApplyShapeMeshUndo(patch, mask, refine, false);
 
-    // Evaluate the original pressure field at the new edge positions. Add
-    // only the difference from linear interpolation, retaining the shared lift.
-    auto* press = project.GetDiffSet(project.activeSet[sliderName], patch);
-    if (!press || press->empty())
-        return;
-    std::vector<Vector3> verts;
-    std::vector<Triangle> tris;
-    project.GetMorphedVerts(patch, verts);
-    patch->GetTriangles(tris);
-    auto moved = verts;
-    TargetDataDiffs result = *press;
-    std::vector<uint16_t> source;
-    for (size_t i = 0; i < plan.keep.size(); ++i)
-        if (plan.keep[i])
-            source.push_back(static_cast<uint16_t>(i));
-    if (source.size() != originalCount || parents.size() + originalCount != verts.size())
-        return;
-    for (auto& [i, delta] : result) {
-        if (i < originalCount || delta.IsZero(true))
-            continue;
-        const auto& e = parents[i - originalCount];
-        auto it = plan.detail.find(PatchEdge(source[e.p1], source[e.p2]));
-        if (it != plan.detail.end())
-            delta += it->second;
-    }
-    for (const auto& [i, delta] : result)
-        moved[i] += delta;
-    if (!MeshAnalysis::CountFlippedTriangles(verts, moved, tris))
-        project.SetSliderFromDiff(sliderName, patch, result);
+    return true;
 }
 
 OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const SqueezePatch& plan, const std::string& sliderName, const std::vector<NiShape*>& covers) {
@@ -1765,7 +1797,6 @@ OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const Sq
         || project.TargetToShape(name) != name || project.ShapeToTarget(name) != name)
         return OpResult::Fail("Choose a unique name for the slider and its skin patch.");
 
-    const auto& movement = state.usss.front().restDiffs;
     std::vector<Triangle> tris;
     body->GetTriangles(tris);
     std::vector<Vector3> verts;
@@ -1773,14 +1804,10 @@ OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const Sq
     if (plan.keep.size() != verts.size())
         return OpResult::Fail("Prepare the skin patch again on the current reference.");
     std::unordered_map<uint16_t, float> remove;
-    TargetDataDiffs diff;
-    for (size_t i = 0; i < verts.size(); i++) {
+    for (size_t i = 0; i < verts.size(); i++)
         if (!plan.keep[i])
             remove.emplace(i, 1.0f);
-        else if (auto it = movement.find(i); it != movement.end())
-            diff.emplace(i, it->second);
-    }
-    if (diff.empty() || remove.empty())
+    if (plan.deltas.empty() || remove.empty())
         return OpResult::Fail("No local patch found. Select a smaller pressure area.");
 
     // A glove or stocking usually occupies a different slot from the body.
@@ -1812,20 +1839,38 @@ OpResult ProjectOperations::CreateSqueezePatch(UndoStateProject& state, const Sq
     for (size_t i = 0; i < verts.size(); i++)
         verts[i] -= normals[i] * SqueezePatchInset;
     nif->SetVertsForShape(patch, verts);
+    std::vector<float> mask;
+    project.ApplyShapeMeshUndo(patch, mask, trim, false);
+    if (!RefineSqueezePatch(project, patch, mask, plan)) {
+        project.DeleteShape(patch);
+        return OpResult::Fail("Could not subdivide the skin patch. Check the reference for non-manifold or misoriented edges.");
+    }
+
     // A reference edit needs its own base diff set before ApplyShapeEdits.
     if (plan.bodyDiffs.empty())
         project.activeSet.CreateSlider(sliderName);
     else
         project.AddEmptySlider(sliderName);
+    TargetDataDiffs diff;
+    for (size_t i = 0; i < plan.deltas.size(); ++i)
+        if (!plan.deltas[i].IsZero())
+            diff.emplace(i, plan.deltas[i]);
     project.SetSliderFromDiff(sliderName, patch, diff);
-    std::vector<float> mask;
-    project.ApplyShapeMeshUndo(patch, mask, trim, false);
-
-    RefineSqueezePatch(project, patch, sliderName, mask, plan);
     project.SliderValue(sliderName) = 1.0f;
     if (!slot.empty())
         nif->SetShapePartitions(patch, slot, std::vector<int>(patch->GetNumTriangles(), 0));
-    project.SetTextures(patch);
+    // DuplicateShape copied the NIF shader and texture set. Keep any resolved
+    // material or editor texture override from the reference as well.
+    auto inherit = [&](auto& cache) {
+        auto it = cache.find(body->name.get());
+        if (it != cache.end())
+            cache.insert_or_assign(name, it->second);
+    };
+    if (!project.shapeTextures.count(body->name.get()))
+        project.SetTextures(patch);
+    inherit(project.shapeTextures);
+    inherit(project.shapeMaterialFiles);
+    inherit(project.shapeSFMaterials);
 
     // Replace the patch preview with the optional reference edit for redo.
     if (plan.bodyDiffs.empty())

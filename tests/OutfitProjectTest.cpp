@@ -1083,10 +1083,12 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
         // The saved midpoint must follow the curved pressure profile even
         // though the idle vertex and the other sliders are linear.
         const Vector3 midpoint = (body[59] + body[60]) * .5f;
-        const auto detail = plan.detail.at(nifly::Edge(59, 60));
+        const auto mid = std::find_if(plan.parents.begin(), plan.parents.end(), [](const auto& e) { return e.p1 == 59 && e.p2 == 60; });
+        REQUIRE(mid != plan.parents.end());
+        const auto delta = plan.deltas.at(mid - plan.parents.begin());
         const auto& skin = ordinary.usss.front().restDiffs;
         const auto linear = (skin.at(59) + skin.at(60)) * .5f;
-        REQUIRE(detail.length() > 1e-4f);
+        REQUIRE(delta.DistanceTo(linear) > 1e-4f);
         const auto* verts = loaded.GetWorkNif()->GetVertsForShape(patch);
         REQUIRE(verts);
         const auto it = std::find_if(verts->begin() + kept, verts->end(), [&](const auto& v) {
@@ -1095,7 +1097,7 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
         REQUIRE(it != verts->end());
         auto* saved = loaded.GetDiffSet(loaded.activeSet["Press"], patch);
         REQUIRE(saved);
-        CHECK(saved->at(static_cast<uint16_t>(it - verts->begin())).DistanceTo(linear + detail) < 1e-6f);
+        CHECK(saved->at(static_cast<uint16_t>(it - verts->begin())).DistanceTo(delta) < 1e-6f);
     }
 
     options.bulge = 0;
@@ -1104,13 +1106,100 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
     CHECK(state.usss.at(0).restDiffs.count(60));
     const auto squeeze = state.usss[0].restDiffs;
     const auto follower = state.usss[1].restDiffs;
-    const auto details = plan.detail;
+    const auto details = plan.deltas;
     options.affectBody = true;
     REQUIRE(prepare().ok);
     CHECK_FALSE(plan.bodyDiffs.empty());
     CHECK(state.usss[0].restDiffs == squeeze);
     CHECK(state.usss[1].restDiffs == follower);
-    CHECK(plan.detail == details);
+    CHECK(plan.deltas == details);
+}
+
+TEST_CASE("Several squeeze patches retain their own names, geometry and slider data", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(.1f);
+    TempFolder folder;
+    ProjectPathScope paths(folder.path);
+    auto* nif = f.project.GetWorkNif();
+    auto* shader = nif->GetShader(f.body);
+    REQUIRE(shader);
+    shader->SetShaderType(nifly::BSLSP_SKINTINT);
+    std::string diffuse = "textures\\body.dds", normal = "textures\\body_msn.dds";
+    nif->SetTextureSlot(f.body, diffuse, 0);
+    nif->SetTextureSlot(f.body, normal, 1);
+    f.project.SetTextures(f.body, {"preview.dds", "preview_msn.dds"});
+    auto* second = f.project.DuplicateShape(f.skirt, "Band");
+    REQUIRE(second);
+    std::vector<Vector3> verts;
+    for (auto* garment : {f.skirt, second}) {
+        nif->GetVertsForShape(garment, verts);
+        for (auto& p : verts)
+            p.x = (garment == second ? 6.f : 2.f) + .2f * p.x;
+        nif->SetVertsForShape(garment, verts);
+    }
+    f.host.BuildMeshes();
+
+    auto create = [&](NiShape* garment, const std::string& name, UndoStateProject& state) {
+        SqueezePatch plan;
+        MeshDeform::ContactMorphOptions options;
+        options.bulgeWidth = .7f;
+        REQUIRE(f.ops.PrepareSqueeze({garment}, {garment}, options, 1.f, state, SqueezeArea::Lattice, &plan).ok);
+        if (garment == second)
+            CHECK_FALSE(f.ops.CreateSqueezePatch(state, plan, "Squeeze", {garment}).ok);
+        REQUIRE(f.ops.CreateSqueezePatch(state, plan, name, {garment}).ok);
+        auto* skin = nif->FindBlockByName<NiShape>(name + " Skin");
+        REQUIRE(skin);
+        std::vector<Vector3> active;
+        f.project.GetMorphedVerts(skin, active);
+        REQUIRE(active.size() == plan.positions.size());
+        for (size_t i = 0; i < active.size(); ++i)
+            CHECK(active[i].DistanceTo(plan.positions[i] + plan.deltas[i]) < 1e-5f);
+        f.host.BuildMeshes();
+    };
+    UndoStateProject first, last;
+    create(f.skirt, "Squeeze", first);
+    auto* skin = nif->FindBlockByName<NiShape>("Squeeze Skin");
+    const auto firstData = *f.project.GetDiffSet(f.project.activeSet["Squeeze"], skin);
+    create(second, "Squeeze 2", last);
+    f.ops.ApplySqueezePatch(last, true);
+    CHECK_FALSE(f.project.IsValidShape("Squeeze 2 Skin"));
+    REQUIRE(f.project.IsValidShape("Squeeze Skin"));
+    REQUIRE(f.project.ValidSlider("Squeeze"));
+    f.ops.ApplySqueezePatch(last, false);
+
+    auto verify = [&](OutfitProject& project) {
+        for (const std::string name : {"Squeeze", "Squeeze 2"}) {
+            auto* patch = project.GetWorkNif()->FindBlockByName<NiShape>(name + " Skin");
+            REQUIRE(patch);
+            auto* material = project.GetWorkNif()->GetShader(patch);
+            REQUIRE(material);
+            CHECK(material->IsSkinTinted());
+            std::string texture;
+            project.GetWorkNif()->GetTextureSlot(patch, texture, 0);
+            CHECK(texture == diffuse);
+            project.GetWorkNif()->GetTextureSlot(patch, texture, 1);
+            CHECK(texture == normal);
+            if (&project == &f.project)
+                CHECK(project.GetShapeTextures(patch) == project.GetShapeTextures(f.body));
+            REQUIRE(project.ValidSlider(name));
+            auto* own = project.GetDiffSet(project.activeSet[name], patch);
+            REQUIRE(own);
+            CHECK_FALSE(own->empty());
+            if (name == "Squeeze")
+                CHECK(*own == firstData);
+            auto* other = project.GetDiffSet(project.activeSet[name == "Squeeze" ? "Squeeze 2" : "Squeeze"], patch);
+            CHECK((!other || other->empty()));
+        }
+    };
+    verify(f.project);
+    auto file = folder.path / "SliderSets" / "Bands.osp";
+    REQUIRE(f.project.Save(wxFileName(wxString::FromUTF8(file.u8string())), "Bands", "Bands", "Bands.nif", "meshes", "Bands", false, false, false, false).empty());
+    AnimSkeleton skeleton;
+    MeshHost host;
+    OutfitProject loaded(skeleton, &host, false);
+    host.project = &loaded;
+    REQUIRE(loaded.LoadFromSliderSet(file.u8string(), "Bands") == 0);
+    REQUIRE(loaded.ReloadReferenceShape() == 0);
+    verify(loaded);
 }
 
 TEST_CASE("A coarse reference recedes under a subdivided squeeze patch only where needed", "[OutfitProject][Squeeze]") {
@@ -1148,8 +1237,9 @@ TEST_CASE("A coarse reference recedes under a subdivided squeeze patch only wher
     CHECK((patch.bodyDiffs.at(60) - first).dot(normal) == Catch::Approx(-.1f));
     for (const auto& entry : patch.bodyDiffs)
         CHECK(entry.second.dot(normal) < 0);
-    const auto& detail = patch.detail.at(nifly::Edge(59, 60));
-    const float midpoint = ((skin.at(59) + skin.at(60)) * .5f + detail).dot(normal) - .01f;
+    const auto mid = std::find_if(patch.parents.begin(), patch.parents.end(), [](const auto& e) { return e.p1 == 59 && e.p2 == 60; });
+    REQUIRE(mid != patch.parents.end());
+    const float midpoint = patch.deltas.at(mid - patch.parents.begin()).dot(normal) - .01f;
     CHECK((patch.bodyDiffs.at(59) + patch.bodyDiffs.at(60)).dot(normal) * .5f <= midpoint - options.bodyGap + 1e-5f);
 
     REQUIRE(f.ops.CreateSqueezePatch(state, patch, "Press", {f.skirt}).ok);
@@ -1197,13 +1287,13 @@ TEST_CASE("Breast squeeze requires reference weights and respects the edit mask"
     REQUIRE(state.usss.size() == 2);
     const auto skin = state.usss.front().restDiffs;
     const auto outfit = state.usss.back().restDiffs;
-    const auto detail = plan.detail;
+    const auto detail = plan.deltas;
     CHECK(plan.pressure.at(61) < 0);
     options.affectBody = true;
     REQUIRE(patch().ok);
     CHECK_FALSE(plan.bodyDiffs.count(60));
     CHECK(plan.bodyDiffs.count(61));
-    CHECK(plan.detail == detail);
+    CHECK(plan.deltas == detail);
     CHECK(state.usss.front().restDiffs == skin);
     CHECK(state.usss.back().restDiffs == outfit);
     mesh->MaskFill(1.0f);

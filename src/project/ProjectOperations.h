@@ -86,8 +86,12 @@ struct SqueezeLattice {
 
 struct SqueezePatch {
     std::vector<bool> keep;
-    // Corrections to the linearly interpolated squeeze, indexed by original body edges.
-    std::unordered_map<nifly::Edge, nifly::Vector3> detail;
+    // Compact surface shared by the contact solve, viewport and slider.
+    // A repeated index denotes an original vertex, otherwise an edge midpoint.
+    std::vector<nifly::Edge> parents;
+    std::vector<nifly::Triangle> triangles;
+    std::vector<nifly::Vector3> positions, deltas;
+    std::vector<float> heat;
     // Optional reference movement, kept separate from the patch preview.
     std::unordered_map<int, nifly::Vector3> bodyDiffs;
     // Signed movement before the optional lift, for the heatmap.

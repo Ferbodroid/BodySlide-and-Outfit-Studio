@@ -23,6 +23,7 @@ See the included LICENSE file
 #include <optional>
 #include <sstream>
 #include <tuple>
+#include <type_traits>
 #include <wx/choice.h>
 #include <wx/checkbox.h>
 #include <wx/checklst.h>
@@ -147,6 +148,98 @@ struct SqueezePreviewShape {
         mesh->overrideVertexColors = savedOverride;
         mesh->vertexAlpha = savedAlpha;
         mesh->QueueUpdate(Mesh::UpdateType::VertexColors);
+    }
+};
+
+// A transient render mesh keeps the project and reference topology untouched.
+// Hide just the covered faces in the draw buffer so the reference cannot
+// obscure an inward groove, even with both clearance options disabled.
+struct SqueezePatchPreview {
+    SqueezePreviewShape skin;
+    Mesh* reference = nullptr;
+    std::unique_ptr<Triangle[]> originalFaces;
+
+    void Show(GLSurface& view, Mesh& body, const SqueezePatch& plan) {
+        if (!body.renderTris || !view.SetContext())
+            return;
+        reference = &body;
+        originalFaces = std::move(body.renderTris);
+        body.renderTris = std::make_unique<Triangle[]>(body.nTris);
+        for (int i = 0; i < body.nTris; ++i) {
+            const auto& t = originalFaces[i];
+            if (!plan.keep[t.p1] || !plan.keep[t.p2] || !plan.keep[t.p3])
+                body.renderTris[i] = t;
+        }
+        body.QueueUpdate(Mesh::UpdateType::Indices);
+
+        auto m = std::make_unique<Mesh>();
+        m->material = body.material;
+        m->prop = body.prop;
+        m->color = body.color;
+        m->textured = body.textured;
+        m->modelSpace = body.modelSpace;
+        m->emissive = body.emissive;
+        m->specular = body.specular;
+        m->backlight = body.backlight;
+        m->backlightMap = body.backlightMap;
+        m->rimlight = body.rimlight;
+        m->softlight = body.softlight;
+        m->glowmap = body.glowmap;
+        m->greyscaleColor = body.greyscaleColor;
+        m->faceTint = body.faceTint;
+        m->cubemap = body.cubemap;
+        m->alphaFlags = body.alphaFlags;
+        m->alphaThreshold = body.alphaThreshold;
+        m->tintType = body.tintType;
+        m->vertexColors = body.vertexColors;
+        m->vertexAlpha = body.vertexAlpha;
+        m->doublesided = body.doublesided;
+        m->cullMode = body.cullMode;
+        m->sfLayered = body.sfLayered;
+        m->sfRenderData = body.sfRenderData;
+        m->pbr = body.pbr;
+        m->SetXformMeshToModel(body.xformMeshToModel);
+        m->nVerts = static_cast<int>(plan.parents.size());
+        m->nTris = static_cast<int>(plan.triangles.size());
+        m->tris = std::make_unique<Triangle[]>(m->nTris);
+        std::copy(plan.triangles.begin(), plan.triangles.end(), m->tris.get());
+        m->verts = std::make_unique<Vector3[]>(m->nVerts);
+        m->norms = std::make_unique<Vector3[]>(m->nVerts);
+        m->tangents = std::make_unique<Vector3[]>(m->nVerts);
+        m->bitangents = std::make_unique<Vector3[]>(m->nVerts);
+        for (int i = 0; i < m->nVerts; ++i)
+            m->verts[i] = Mesh::TransformPosNifToMesh(plan.positions[i] + plan.deltas[i]);
+        auto interpolate = [&](const auto& src, auto& dst) {
+            if (!src)
+                return;
+            using T = typename std::decay_t<decltype(src)>::element_type;
+            dst = std::make_unique<T[]>(m->nVerts);
+            for (int i = 0; i < m->nVerts; ++i) {
+                const auto [a, b] = plan.parents[i];
+                dst[i] = (src[a] + src[b]) * .5f;
+            }
+        };
+        interpolate(body.texcoord, m->texcoord);
+        interpolate(body.texcoord2, m->texcoord2);
+        interpolate(body.vcolors, m->vcolors);
+        interpolate(body.valpha, m->valpha);
+        interpolate(body.mask, m->mask);
+        interpolate(body.weight, m->weight);
+        m->SmoothNormals();
+        m->CreateBuffers();
+        skin.mesh = m.get();
+        view.AddMesh(m.release());
+        view.UpdateShaders(skin.mesh);
+    }
+
+    void Clear(GLSurface& view) {
+        if (!reference)
+            return;
+        reference->renderTris = std::move(originalFaces);
+        reference->QueueUpdate(Mesh::UpdateType::Indices);
+        reference = nullptr;
+        view.DeleteMesh(skin.mesh);
+        skin = {};
     }
 };
 
@@ -297,7 +390,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto useLattice = [&]() { return static_cast<SqueezeArea>(area->GetSelection()) == SqueezeArea::Lattice; };
 
     auto* patch = new wxCheckBox(&dlg, wxID_ANY, _("Generate skin patch"));
-    patch->SetToolTip(_("Create Slider subdivides the patch once. It keeps both squeeze and bulge in every pressure area."));
+    patch->SetToolTip(_("Preview and Create Slider use the same subdivided patch. It keeps both squeeze and bulge in every pressure area."));
     auto* previewBody = new wxCheckBox(&dlg, wxID_ANY, _("Preview body"));
     previewBody->Disable();
     previewBody->SetToolTip(_("Show the underlying reference instead of the patch preview. The heatmap always shows the original pressure."));
@@ -395,18 +488,63 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
 
     using PreviewShapes = std::map<std::string, SqueezePreviewShape>;
     PreviewShapes shown;
+    SqueezePatchPreview patchPreview;
     const auto displaySettings = glView->gls.GetDisplaySettings();
+    // A previous patch can physically cover the new heatmap. Match its
+    // inset rest surface once per dialog, independently of active sliders.
+    std::optional<std::map<Mesh*, std::vector<bool>>> previousPatches;
+    auto showPrevious = [&](bool heat) {
+        if (heat && !previousPatches) {
+            previousPatches.emplace();
+            auto* nif = project->GetWorkNif();
+            for (auto* shape : nif->GetShapes()) {
+                const auto& name = shape->name.get();
+                if (shape == body || name.size() <= 5 || name.compare(name.size() - 5, 5, " Skin") != 0)
+                    continue;
+                auto* mesh = glView->GetMesh(name);
+                const auto slider = name.substr(0, name.size() - 5);
+                if (!mesh || !mesh->bVisible || !project->ValidSlider(slider) || !project->GetDiffSet(project->activeSet[slider], shape))
+                    continue;
+                std::vector<Vector3> rest, surface;
+                std::vector<Triangle> tris;
+                nif->GetVertsForShape(body, rest);
+                nif->GetVertsForShape(shape, surface);
+                shape->GetTriangles(tris);
+                auto& covered = (*previousPatches)[mesh];
+                for (const auto& hit : MeshAnalysis::ClosestSurfacePoints(surface, tris, rest, .02f))
+                    covered.push_back(hit.triangle >= 0);
+            }
+        }
+        if (!previousPatches)
+            return;
+        for (const auto& [mesh, covered] : *previousPatches) {
+            mesh->bVisible = true;
+            if (!heat || shown.count(mesh->shapeName))
+                continue;
+            for (const auto& change : state->usss)
+                if (change.shapeName == body->name.get())
+                    for (const auto& entry : change.restDiffs)
+                        if (covered[entry.first]) {
+                            mesh->bVisible = false;
+                            break;
+                        }
+        }
+    };
     auto setHeatmap = [&](bool enabled) {
+        showPrevious(enabled);
         auto view = displaySettings;
         if (enabled) {
             for (const auto& change : state->usss) {
                 auto& item = shown.at(change.shapeName);
                 item.ShowHeatmap(change, item.shape == body && std::get<3>(last) ? &plan.pressure : nullptr);
+                if (item.shape == body && patchPreview.skin.mesh)
+                    patchPreview.skin.ShowHeatmap(change, &plan.heat);
             }
             view.vertexColors = true;
             view.textures = view.tints = view.mask = view.weightColors = false;
         }
         else {
+            patchPreview.skin.RestoreColors();
             for (auto& entry : shown)
                 entry.second.RestoreColors();
         }
@@ -427,6 +565,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         glView->gls.DeleteOverlay("SqueezeLattice");
         if (heatmap->IsChecked())
             setHeatmap(false);
+        patchPreview.Clear(glView->gls);
         for (auto& [name, item] : shown)
             glView->UpdateMeshVertices(name, &item.original, false, true, false);
         shown.clear();
@@ -489,6 +628,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         return prepared->ok;
     };
     auto displayPreview = [&]() {
+        patchPreview.Clear(glView->gls);
         PreviewShapes previous;
         previous.swap(shown);
         for (const auto& change : state->usss) {
@@ -503,8 +643,14 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             }
             auto verts = item.original;
             const bool showBody = item.shape == body && previewBody->IsChecked() && options.affectBody;
-            for (const auto& diff : showBody ? plan.bodyDiffs : change.restDiffs)
-                verts[diff.first] += diff.second;
+            if (item.shape == body && std::get<3>(last) && !showBody) {
+                item.RestoreColors();
+                patchPreview.Show(glView->gls, *item.mesh, plan);
+            }
+            else {
+                for (const auto& diff : showBody ? plan.bodyDiffs : change.restDiffs)
+                    verts[diff.first] += diff.second;
+            }
             glView->UpdateMeshVertices(name, &verts, false, true, false);
         }
         // A follower may have been unchecked or lost contact.
@@ -605,7 +751,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             std::string suggested = "Squeeze";
             for (int n = 2; project->ValidSlider(suggested) || project->IsValidShape(suggested + " Skin"); n++)
                 suggested = "Squeeze " + std::to_string(n);
-            const auto prompt = _("Name the new slider. The patch name will end in ' Skin'.");
+            const auto prompt = _("Name the new slider. Its skin patch will use the same name followed by ' Skin'.");
             const std::string name{GetTextFromUser(prompt, _("Generate Skin Patch"), wxString::FromUTF8(suggested), &dlg).ToUTF8()};
             if (name.empty())
                 return;

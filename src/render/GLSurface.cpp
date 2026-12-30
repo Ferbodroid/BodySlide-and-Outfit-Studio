@@ -1118,6 +1118,11 @@ void GLSurface::RenderMesh(Mesh* m) {
 	// fragment stage acts on, so asking it keeps the two from drifting apart. A program that
 	// samples texDiffuse in a frame where nothing was bound draws the shape as nothing at all.
 	const bool useTexture = shader.IsTextureShown() && m->texcoord != nullptr;
+	// A reference and its skin patches can share one material. The last mesh
+	// to refresh that shader must not decide which of them shows a heatmap.
+	const bool colors = bVertexColors && (m->vertexColors || m->overrideVertexColors);
+	shader.SetUniform("bShowVertexColor", int(colors && m->vcolors));
+	shader.SetUniform("bShowVertexAlpha", int(colors && m->valpha && m->vertexAlpha));
 
 	if (!m->HasAlphaBlend()) {
 		glDepthFunc(GL_LEQUAL);
@@ -1536,10 +1541,6 @@ void GLSurface::UpdateShaders(Mesh* m) {
 		shader.ShowLighting(bLighting);
 		shader.ShowMask(bMaskVisible && m->mask);
 		shader.ShowWeight(bWeightColors && m->weight);
-		const bool showColors = m->vertexColors || m->overrideVertexColors;
-		shader.ShowVertexColors(bVertexColors && m->vcolors && showColors);
-		shader.ShowVertexAlpha(bVertexColors && m->valpha && showColors && m->vertexAlpha);
-		shader.SetProperties(m->prop);
 	}
 }
 

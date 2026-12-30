@@ -28,11 +28,15 @@ GLShader::GLShader(const std::string& vertexSource, const std::string& fragmentS
 		ShowVertexColors(false);
 		ShowVertexAlpha(false);
 
+		// The Show... setters above unbind the program. The following
+		// per-draw setters write to the currently bound program.
+		Begin();
 		SetColor(Vector3(1.0f, 1.0f, 1.0f));
 		SetModelSpace(false);
 		SetEmissive(false);
 		SetWireframeEnabled(false);
 		SetLightingEnabled(true);
+		End();
 	}
 }
 
