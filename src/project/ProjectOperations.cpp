@@ -1625,7 +1625,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     };
     auto result = pressure(nullptr, bodyWeights);
     if (!result.ok) {
-        if (!skinPatch || area == SqueezeArea::Cuffs || area == SqueezeArea::Breasts)
+        if (!skinPatch || area == SqueezeArea::Cuffs)
             return result;
         // A narrow strap may sit entirely between reference samples. Seed
         // its nearest faces and let the fine solve decide actual contact.

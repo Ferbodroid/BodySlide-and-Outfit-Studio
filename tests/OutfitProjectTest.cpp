@@ -1190,6 +1190,14 @@ TEST_CASE("A squeeze skin patch retains the reference data and saves without the
 
 TEST_CASE("A narrow strap can press between the original reference vertices", "[OutfitProject][Squeeze]") {
     ProjectFixture f(.1f);
+    const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::Breasts);
+    if (area == SqueezeArea::Breasts) {
+        f.project.AddCustomBoneRef("L Breast01", "", nifly::MatTransform());
+        std::unordered_map<uint16_t, float> weights;
+        for (uint16_t i = 0; i < f.body->GetNumVertices(); i++)
+            weights[i] = 1.0f;
+        f.project.GetWorkAnim()->SetWeights("Body", "L Breast01", weights);
+    }
     auto* nif = f.project.GetWorkNif();
     auto strap = *nif->GetVertsForShape(f.skirt);
     for (auto& p : strap)
@@ -1208,7 +1216,7 @@ TEST_CASE("A narrow strap can press between the original reference vertices", "[
     UndoStateProject state;
     SqueezePatch plan;
     auto solve = [&](SqueezePatch* patch) {
-        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, .4f, state, SqueezeArea::Surface, patch);
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, .4f, state, area, patch);
     };
     CHECK_FALSE(solve(nullptr).ok);
     REQUIRE(solve(&plan).ok);

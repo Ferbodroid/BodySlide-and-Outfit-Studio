@@ -93,7 +93,8 @@ public:
 			cells[Key(Cell(points[i].x), Cell(points[i].y), Cell(points[i].z))].push_back(static_cast<int>(i));
 	}
 
-	void ForEachWithin(const Vector3& p, float radius, const std::function<void(int, float)>& visit) const {
+	template<typename Visit>
+	void ForEachWithin(const Vector3& p, float radius, Visit&& visit) const {
 		const float radiusSq = radius * radius;
 		const int64_t cx = Cell(p.x), cy = Cell(p.y), cz = Cell(p.z);
 		const int64_t reach = static_cast<int64_t>(std::ceil(radius / cell));
@@ -252,16 +253,18 @@ UntangleResult UntangleFlips(const std::vector<Vector3>& before,
 	return result;
 }
 
-ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
-							  const std::vector<Triangle>& bodyTris,
-							  const std::vector<Vector3>& coverVerts,
-							  const std::vector<Triangle>& coverTris,
-							  const std::vector<float>* freedom,
-							  const ContactMorphOptions& options) {
+static constexpr float MinContactOffset = 0.002f;
+
+// Keep the continuous contact profile until the caller applies its pressure response.
+static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
+                                        const std::vector<Triangle>& bodyTris,
+                                        const std::vector<Vector3>& coverVerts,
+                                        const std::vector<Triangle>& coverTris,
+                                        std::vector<Vector3>& normals,
+                                        const ContactMorphOptions& options) {
 	ContactMorph morph;
 	const size_t count = bodyVerts.size();
 	morph.offsets.assign(count, 0.0f);
-	morph.deltas.assign(count, Vector3());
 	morph.edgeDistance.assign(count, -FLT_MAX);
 	if (count == 0 || coverVerts.empty() || coverTris.empty())
 		return morph;
@@ -277,7 +280,7 @@ ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
 
 	// The direction the body moves in: its outward normals, smoothed so a small bump like a nipple moves back as a
 	// whole instead of spreading out along its own normals
-	std::vector<Vector3> normals = ClippingFixer::OutwardVertexNormals(bodyVerts, bodyTris);
+	normals = ClippingFixer::OutwardVertexNormals(bodyVerts, bodyTris);
 	AverageWelds(topology, all, normals);
 	std::vector<Vector3> smoothed = normals;
 	for (int pass = 0; pass < 10; pass++) {
@@ -391,15 +394,18 @@ ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
 			}
 		// Far enough in to reach the depth the covered area has, not only its shallow edge
 		const float nearRadius = (depthWidth + bulgeWidth) * 2.0f;
-		PointGrid grid(coveredVerts, nearRadius);
-		for (size_t i = 0; i < count; i++) {
-			if (covered[i] > 0.0f || distance[i] == FLT_MAX)
-				continue;
-			float sank = 0.0f;
-			grid.ForEachWithin(bodyVerts[i], nearRadius, [&](int c, float) { sank = std::max(sank, -morph.offsets[coveredList[c]]); });
-			const float x = distance[i] / bulgeWidth;
-			morph.offsets[i] = options.bulge * std::min(sank / options.depth, 1.0f) * x * x * std::exp(2.0f * (1.0f - x));
-		}
+		const PointGrid grid(coveredVerts, nearRadius);
+		// Workers read only covered offsets and write only uncovered offsets.
+		ParallelForDynamic(count, 2048, 256, [&](size_t begin, size_t end) {
+			for (size_t i = begin; i < end; i++) {
+				if (covered[i] > 0.0f || distance[i] == FLT_MAX)
+					continue;
+				float sank = 0.0f;
+				grid.ForEachWithin(bodyVerts[i], nearRadius, [&](int c, float) { sank = std::max(sank, -morph.offsets[coveredList[c]]); });
+				const float x = distance[i] / bulgeWidth;
+				morph.offsets[i] = options.bulge * std::min(sank / options.depth, 1.0f) * x * x * std::exp(2.0f * (1.0f - x));
+			}
+		});
 	}
 
 	// Smoothed over the surface, which rounds the turn at the edge
@@ -427,11 +433,27 @@ ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
 				morph.offsets[i] = std::min(morph.offsets[i], std::max(distanceToCover[i] - contact, 0.0f));
 	}
 
+	return morph;
+}
+
+ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
+							  const std::vector<Triangle>& bodyTris,
+							  const std::vector<Vector3>& coverVerts,
+							  const std::vector<Triangle>& coverTris,
+							  const std::vector<float>* freedom,
+							  const ContactMorphOptions& options) {
+	std::vector<Vector3> normals;
+	auto morph = ComputeContactField(bodyVerts, bodyTris, coverVerts, coverTris, normals, options);
+	const size_t count = bodyVerts.size();
+	morph.deltas.resize(count);
+	if (!morph.covered)
+		return morph;
+
 	for (size_t i = 0; i < count; i++) {
 		if (freedom && i < freedom->size())
 			morph.offsets[i] *= std::clamp((*freedom)[i], 0.0f, 1.0f);
 		// The faint tails of the smoothing far away aren't worth keeping as slider data
-		if (std::fabs(morph.offsets[i]) < 0.002f)
+		if (std::fabs(morph.offsets[i]) < MinContactOffset)
 			morph.offsets[i] = 0.0f;
 
 		morph.deltas[i] = normals[i] * morph.offsets[i];
@@ -587,11 +609,14 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
     contact.smoothing = 0;
     const auto& points = patch ? patch->points : body;
     const auto& faces = patch ? patch->triangles : triangles;
-    const auto morph = MakeContactMorph(points, faces, cover, coverTris, nullptr, contact);
-    const auto fineArea = patch ? AreaWeights(points, faces) : std::vector<float>{};
+    std::vector<Vector3> contactNormals;
+    const auto morph = ComputeContactField(points, faces, cover, coverTris, contactNormals, contact);
     if (!morph.covered)
         return {};
 
+    const auto fineArea = patch ? AreaWeights(points, faces) : std::vector<float>{};
+    const auto& sampleArea = patch ? fineArea : area;
+    std::vector<float> offsets(points.size());
     const auto restNormals = ClippingFixer::OutwardVertexNormals(restBody, triangles);
     const auto normals = ClippingFixer::OutwardVertexNormals(body, triangles);
     std::vector<Vector3> result;
@@ -599,7 +624,7 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
         if (!side.Locate(restBody, restArea, restNormals))
             continue;
 
-        float surface = 0, covered = 0, loss = 0, gain = 0;
+        float surface = 0, covered = 0;
         Vector3 direction;
         for (size_t i = 0; i < body.size(); i++) {
             const float a = area[i] * side.weights[i];
@@ -615,56 +640,68 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
             const auto [a, b] = patch->parents[i];
             return .5f * (side.weights[a] + side.weights[b]);
         };
-        for (size_t i = 0; i < points.size(); ++i) {
-            const float a = (patch ? fineArea[i] : area[i]) * weight(i);
+        for (size_t i = 0; i < points.size(); ++i)
             if (morph.edgeDistance[i] > 0)
-                covered += a;
-            loss += a * std::max(0.0f, -morph.offsets[i]);
-            gain += a * std::max(0.0f, morph.offsets[i]);
-        }
-        if (loss <= 0 || covered <= 0)
+                covered += sampleArea[i] * weight(i);
+        if (surface <= 0 || covered <= 0)
             continue;
         direction.Normalize();
-        // Concentrate pressure on narrower cups. Limit outward displacement by
-        // both the available clearance and the estimated volume lost on this side.
         const float press = std::clamp(surface / (3 * covered), 0.4f, 1.35f);
-        const float budget = loss * press * 0.75f * options.bulge / ContactMorphOptions().bulge;
-        const float swell = gain > 0 ? std::min(1.0f, budget / gain) : 0.0f;
         // A narrow band carries more load at its edge than a full cup.
         // Fade this correction out between half and three-quarter coverage.
-        const float strap = surface > 0 ? SmoothStep((0.75f - covered / surface) / 0.25f) : 0.f;
+        const float strap = SmoothStep((0.75f - covered / surface) / 0.25f);
+        auto restPoint = [&](size_t i) {
+            return patch ? (restBody[patch->parents[i].p1] + restBody[patch->parents[i].p2]) * .5f : restBody[i];
+        };
+
+        // Unsupported straps displace less tissue. Do not redistribute a
+        // suppressed bulge or extra local strap depth across the whole cup.
+        float loss = 0, gain = 0;
+        for (size_t i = 0; i < points.size(); i++) {
+            offsets[i] = 0;
+            const float tissue = weight(i);
+            float offset = morph.offsets[i];
+            if (tissue == 0 || offset == 0)
+                continue;
+            const float raw = offset * tissue;
+            if (raw > 0)
+                gain += sampleArea[i] * raw;
+            if (strap > 0) {
+                const float height = (restPoint(i) - restBody[side.tip]).dot(up) / side.radius;
+                float supported;
+                if (offset < 0 && height < 0 && -offset < options.depth) {
+                    // Reach full depth over a quarter of the normal width on
+                    // the underside. Blend depths directly, even for tiny contacts.
+                    const float u = 4 * morph.edgeDistance[i] / std::max(contact.depthWidth, 1e-3f);
+                    const float narrow = -options.depth * (1 - std::exp(-u * u));
+                    supported = offset + SmoothStep(-height / 0.5f) * (narrow - offset);
+                }
+                else if (offset < 0)
+                    supported = offset * SmoothStep((0.8f - height) / 0.45f);
+                else
+                    supported = offset * tissue * SmoothStep((0.65f - height) / 0.45f);
+                offset += strap * (supported - offset);
+            }
+            offset *= tissue * (offset < 0 ? press : 1.f);
+            if (std::fabs(offset) < MinContactOffset)
+                continue;
+            offsets[i] = offset;
+            if (offset < 0)
+                loss += sampleArea[i] * std::min(-offset, -raw * press);
+        }
+        if (loss <= 0)
+            continue;
+        const float budget = loss * 0.75f * options.bulge / ContactMorphOptions().bulge;
+        const float swell = gain > 0 ? std::min(1.0f, budget / gain) : 0.0f;
         // Keep fine detail moving along one direction near the tip.
         result.resize(points.size());
         for (size_t i = 0; i < points.size(); i++) {
-            const float tissue = weight(i);
-            if (tissue == 0.0f)
+            const float offset = offsets[i] > 0 ? offsets[i] * swell : offsets[i];
+            if (std::fabs(offset) < MinContactOffset)
                 continue;
-            const auto rest = patch ? (restBody[patch->parents[i].p1] + restBody[patch->parents[i].p2]) * .5f : restBody[i];
-            const float distance = rest.DistanceTo(restBody[side.tip]) / side.radius;
+            const float distance = restPoint(i).DistanceTo(restBody[side.tip]) / side.radius;
             const float blend = direction.IsZero(true) ? 0.0f : SmoothStep((0.25f - distance) / 0.12f);
-            const Vector3 delta = morph.deltas[i] * (1 - blend) + direction * (morph.offsets[i] * blend);
-            float response = morph.offsets[i] < 0 ? press : swell;
-            if (strap > 0) {
-                // Measure on the rest surface so presets do not move the transition.
-                const float height = (rest - restBody[side.tip]).dot(up) / side.radius;
-                // Keep contact at the upper attachment, but fade the swell
-                // sooner where the strap leaves soft tissue for the chest wall.
-                float support;
-                if (morph.offsets[i] < 0) {
-                    support = SmoothStep((0.8f - height) / 0.45f);
-                    if (height < 0 && -morph.offsets[i] < options.depth) {
-                        // On the underside, reach the same depth over a quarter
-                        // of the usual width without a step at the contact edge.
-                        const float u = 4 * morph.edgeDistance[i] / std::max(contact.depthWidth, 1e-3f);
-                        const float narrow = options.depth * (1 - std::exp(-u * u));
-                        support += SmoothStep(-height / 0.5f) * (narrow / -morph.offsets[i] - 1);
-                    }
-                }
-                else
-                    support = tissue * SmoothStep((0.65f - height) / 0.45f);
-                response *= 1 + strap * (support - 1);
-            }
-            result[i] += delta * (tissue * response);
+            result[i] += (contactNormals[i] * (1 - blend) + direction * blend) * offset;
         }
     }
     return result;
@@ -878,38 +915,40 @@ std::vector<Vector3> SampleContactDeltas(const std::vector<Vector3>& bodyVerts,
     // Weight by surface area so a dense patch doesn't pull the whole neighborhood along.
     const auto area = AreaWeights(bodyVerts, bodyTris);
 
-    PointGrid grid(bodyVerts, radius);
-    for (size_t i = 0; i < points.size(); i++) {
-        Vector3 sum;
-        float weight = 0.0f;
-        float closest = radius;
-        Vector3 normal;
-        float outward = 0, scaled = 0;
-        grid.ForEachWithin(points[i], radius, [&](int j, float distance) {
-            // Compact Wendland C2 kernel
-            const float s = 1.0f - distance / radius;
-            const float w = area[j] * s * s * s * s * (5.0f - 4.0f * s);
-            if (w > 0.0f) {
-                sum += deltas[j] * w;
-                weight += w;
-                closest = std::min(closest, distance);
-                if (adjust) {
-                    normal += bulge[j].normal * w;
-                    const float contribution = std::max(0.0f, deltas[j].dot(bulge[j].normal)) * w;
-                    outward += contribution;
-                    scaled += contribution * bulge[j].scale;
+    const PointGrid grid(bodyVerts, radius);
+    ParallelForDynamic(points.size(), 1024, 128, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; i++) {
+            Vector3 sum;
+            float weight = 0.0f;
+            float closest = radius;
+            Vector3 normal;
+            float outward = 0, scaled = 0;
+            grid.ForEachWithin(points[i], radius, [&](int j, float distance) {
+                // Compact Wendland C2 kernel
+                const float s = 1.0f - distance / radius;
+                const float w = area[j] * s * s * s * s * (5.0f - 4.0f * s);
+                if (w > 0.0f) {
+                    sum += deltas[j] * w;
+                    weight += w;
+                    closest = std::min(closest, distance);
+                    if (adjust) {
+                        normal += bulge[j].normal * w;
+                        const float contribution = std::max(0.0f, deltas[j].dot(bulge[j].normal)) * w;
+                        outward += contribution;
+                        scaled += contribution * bulge[j].scale;
+                    }
                 }
+            });
+            if (weight > 0.0f) {
+                // Scale after smoothing. A nearby bulge must not change the depth of the groove.
+                if (outward > 0 && sum.dot(normal) > 0)
+                    sum *= scaled / outward;
+                // Fade out at the limit of support, even when only one sample remains.
+                const float f = std::min(1.0f, 4.0f * (1.0f - closest / radius));
+                result[i] = (sum / weight) * (f * f * (3.0f - 2.0f * f));
             }
-        });
-        if (weight > 0.0f) {
-            // Scale after smoothing. A nearby bulge must not change the depth of the groove.
-            if (outward > 0 && sum.dot(normal) > 0)
-                sum *= scaled / outward;
-            // Fade out at the limit of support, even when only one sample remains.
-            const float f = std::min(1.0f, 4.0f * (1.0f - closest / radius));
-            result[i] = (sum / weight) * (f * f * (3.0f - 2.0f * f));
         }
-    }
+    });
     return result;
 }
 

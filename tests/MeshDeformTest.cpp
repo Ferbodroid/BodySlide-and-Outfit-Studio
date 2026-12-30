@@ -166,6 +166,43 @@ TEST_CASE("Breast squeeze follows narrow bands and fades at the upper strap atta
     CHECK(solve({0, 1, 0}) == solve({0, -1, 0}));
 }
 
+TEST_CASE("Narrow breast straps use the supported pressure before trimming slider data", "[MeshDeform][Squeeze]") {
+    std::vector<Vector3> body;
+    std::vector<Triangle> tris;
+    MakeGrid(24, .5f, body, tris);
+    std::unordered_map<uint16_t, float> weights;
+    for (uint16_t i = 0; i < body.size(); ++i)
+        weights[i] = 1.f;
+    MeshAnalysis::BoneWeightMap bones{{"L Breast01", &weights}};
+    MeshDeform::ContactMorphOptions options;
+    options.contactDistance = .15f;
+    auto solve = [&](float y) {
+        std::vector<Vector3> strap{{4, y - .02f, .1f}, {8, y - .02f, .1f}, {4, y + .02f, .1f}, {8, y + .02f, .1f}};
+        return MeshDeform::BreastDeltas(body, body, tris, bones, strap, {{0, 1, 2}, {1, 3, 2}}, options, nullptr, {0, 1, 0});
+    };
+    SECTION("A strap above the soft tissue cannot cause a bulge without compression") {
+        CHECK(solve(10).empty());
+    }
+    SECTION("A shallow lower strap keeps pressing across the raw contact cutoff") {
+        options.depth = .05f;
+        options.bulge = 0;
+        float previous = 0;
+        for (float width : {2.45f, 2.50f, 2.55f}) {
+            CAPTURE(width);
+            options.depthWidth = width;
+            const auto d = solve(2);
+            REQUIRE(d.size() == body.size());
+            const float depth = d[4 * 25 + 12].length();
+            CHECK(depth > .02f);
+            if (previous > 0) {
+                CHECK(depth < previous);
+                CHECK(previous - depth < .002f);
+            }
+            previous = depth;
+        }
+    }
+}
+
 TEST_CASE("Breast followers correct crossings without restoring every positive gap", "[MeshDeform][Squeeze]") {
     std::vector<Vector3> body;
     std::vector<Triangle> tris;
