@@ -1114,24 +1114,9 @@ static std::vector<float> SqueezeInfluence(const SqueezeLattice& cage,
     std::vector<bool> inside(body.size());
     for (size_t i = 0; i < body.size(); i++) {
         weights[i] = cage.Influence(body[i]);
-        inside[i] = weights[i] > 0;
-    }
-    // Include the parents of contacts that exist only after subdivision in
-    // the limb vote. Keep the actual falloff at each coarse vertex unchanged.
-    if (seeds && std::find(seeds->begin(), seeds->end(), true) != seeds->end()) {
-        std::vector<bool> selected(body.size());
-        auto edge = [&](uint16_t a, uint16_t b) {
-            if ((*seeds)[a] && (*seeds)[b] && cage.Influence((body[a] + body[b]) * .5f) > 0) {
-                selected[a] = selected[b] = true;
-                inside[a] = inside[b] = true;
-            }
-        };
-        for (const auto& t : bodyTris) {
-            edge(t.p1, t.p2);
-            edge(t.p2, t.p3);
-            edge(t.p3, t.p1);
-        }
-        seeds->swap(selected);
+        // Midpoint contact is already clipped to the cage. Include its
+        // parents for limb selection without extending the actual falloff.
+        inside[i] = weights[i] > 0 || (seeds && i < seeds->size() && (*seeds)[i]);
     }
     // ConnectedParts requires whole faces. A narrow cage can contain a
     // single row of new edges, so complete those faces for connectivity only.
@@ -1187,10 +1172,12 @@ bool SqueezePatch::Overlaps(const std::vector<bool>& covered) const {
     return false;
 }
 
-static std::vector<Vector3> PatchNormals(const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, float normalSign = 0) {
+static std::vector<Vector3> PatchNormals(const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, float normalSign = 0,
+                                         const MeshAnalysis::WeldGroups* welds = nullptr) {
     // Give both sides of a split UV seam the same direction for the inset and midpoint correction.
     auto normals = ClippingFixer::OutwardVertexNormals(verts, tris, normalSign);
-    for (const auto& seam : MeshAnalysis::CoincidentGroups(verts, 1e-4f)) {
+    const auto groups = welds ? MeshAnalysis::WeldGroups{} : MeshAnalysis::CoincidentGroups(verts, 1e-4f);
+    for (const auto& seam : welds ? *welds : groups) {
         Vector3 normal;
         for (int i : seam)
             normal += normals[i];
@@ -1278,12 +1265,12 @@ static bool BuildPatchSurface(SqueezePatch& patch, const std::vector<Triangle>& 
 static bool CropSqueezePatch(SqueezePatch& patch, const std::vector<Vector3>& body, const std::vector<Triangle>& tris,
                              const std::vector<Vector3>& source, const std::vector<bool>& limb,
                              const std::vector<float>& influence, const std::vector<float>& mask,
-                             float radius, float weldDistance, size_t triangleLimit) {
+                             float radius, const MeshAnalysis::WeldGroups& welds, size_t triangleLimit) {
     auto& keep = patch.keep;
     keep.resize(body.size());
-    const auto boundary = MeshAnalysis::NearOpenEdges(body, tris, 0, weldDistance);
+    const auto boundary = MeshAnalysis::NearOpenEdges(body, tris, 0, welds);
     const auto motion = MeshDeform::ContactSampler(body, tris, radius).Sample(source, body);
-    const auto normals = limb.empty() ? std::vector<Vector3>{} : PatchNormals(body, tris);
+    const auto normals = limb.empty() ? std::vector<Vector3>{} : PatchNormals(body, tris, 0, &welds);
     for (size_t i = 0; i < body.size(); ++i)
         keep[i] = !boundary[i] && (mask.empty() || mask[i] > 0) && (limb.empty() || limb[i])
                   && (keep[i] || ((influence.empty() || influence[i] > 0) && !motion[i].IsZero(true)));
@@ -1306,7 +1293,8 @@ static bool CropSqueezePatch(SqueezePatch& patch, const std::vector<Vector3>& bo
 // must clear the whole coarse edge, including when one end is stationary.
 static OpResult RecessSqueezeBody(SqueezePatch& patch, const std::vector<Vector3>& body, const std::vector<Triangle>& tris,
                                   const std::vector<float>& response, const std::vector<Vector3>& normals,
-                                  const MeshDeform::ContactMorphOptions& options, bool breasts) {
+                                  const MeshDeform::ContactMorphOptions& options, SqueezeArea area,
+                                  const MeshAnalysis::WeldGroups& welds, const std::vector<float>& freedom) {
     std::vector<size_t> local(body.size());
     std::vector<float> recess(body.size());
     for (size_t i = 0; i < patch.parents.size(); ++i) {
@@ -1319,14 +1307,36 @@ static OpResult RecessSqueezeBody(SqueezePatch& patch, const std::vector<Vector3
             continue;
         const auto u = local[a], v = local[b];
         const float detail = (patch.deltas[i] - (patch.deltas[u] + patch.deltas[v]) * .5f).dot(normals[i]);
-        if (detail < 0) {
-            const float depth = response[u] && response[v] ? -detail : -2 * detail;
-            for (auto j : {u, v})
-                if (response[j])
-                    recess[patch.parents[j].p1] = std::max(recess[patch.parents[j].p1], depth / std::max(.5f, normals[j].dot(normals[i])));
+        if (detail >= 0)
+            continue;
+        // A lattice can press a midpoint harder than either endpoint, even
+        // when both lie outside the cage. Only the underlying body needs
+        // clearance there. Keep masked vertices and the patch rim locked.
+        const bool between = area == SqueezeArea::Lattice && response[i] > .5f * (response[u] + response[v]);
+        const auto& movable = between ? freedom : response;
+        if (!movable[u] && !movable[v])
+            continue;
+        float depth = -detail;
+        if (between) {
+            const auto target = patch.positions[i] - (body[a] + body[b]) * .5f + patch.deltas[i];
+            depth = options.bodyGap * response[i] - target.dot(normals[i]);
+            if (depth <= 0)
+                continue;
+            // Subtract the clearance already supplied by the endpoints.
+            for (auto j : {u, v}) {
+                if (!movable[j])
+                    continue;
+                const auto end = patch.positions[j] - body[patch.parents[j].p1] + patch.deltas[j];
+                depth -= .5f * (options.bodyGap * response[j] - end.dot(normals[j])) * normals[j].dot(normals[i]);
+            }
         }
+        if (!movable[u] || !movable[v])
+            depth *= 2;
+        for (auto j : {u, v})
+            if (movable[j])
+                recess[patch.parents[j].p1] = std::max(recess[patch.parents[j].p1], depth / std::max(.5f, normals[j].dot(normals[i])));
     }
-    for (const auto& seam : MeshAnalysis::CoincidentGroups(body, options.weldDistance)) {
+    for (const auto& seam : welds) {
         float depth = 0;
         for (int i : seam)
             depth = std::max(depth, recess[i]);
@@ -1339,7 +1349,9 @@ static OpResult RecessSqueezeBody(SqueezePatch& patch, const std::vector<Vector3
             continue;
         const auto j = local[i];
         const auto& delta = patch.deltas[j];
-        if (!response[j] || (!recess[i] && delta.IsZero()))
+        if (!response[j] && !(area == SqueezeArea::Lattice && freedom[j] && recess[i] > 0))
+            continue;
+        if (!recess[i] && delta.IsZero())
             continue;
         const auto& normal = normals[j];
         // Only the extra gap fades. The patch's fixed inset can point in a
@@ -1349,7 +1361,7 @@ static OpResult RecessSqueezeBody(SqueezePatch& patch, const std::vector<Vector3
         const float required = gap - target.dot(normal);
         if (required <= 0)
             continue;
-        auto movement = breasts && delta.dot(normal) < 0 ? target - normal * gap : normal * -required;
+        auto movement = area == SqueezeArea::Breasts && delta.dot(normal) < 0 ? target - normal * gap : normal * -required;
         movement.clampEpsilon();
         if (!movement.IsZero()) {
             patch.bodyDiffs.emplace(i, movement);
@@ -1618,9 +1630,20 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     std::vector<float> pressureWeights;
     const bool masked = std::any_of(sources.begin(), sources.end(), [](const auto& s) { return !s.weights.empty(); });
     std::vector<MeshDeform::ContactOrigin> origins;
+    // The body and its subdivided patch each have one fixed set of
+    // vertex positions for the entire solve. Reuse their seam groups.
+    MeshAnalysis::WeldGroups bodyWelds, patchWelds;
+    if (skinPatch)
+        bodyWelds = MeshAnalysis::CoincidentGroups(bodyVerts, options.weldDistance);
     auto pressure = [&](const MeshDeform::ContactSurface* patch, const std::vector<float>& mask) -> OpResult {
         auto* seeds = skinPatch && !patch ? &skinPatch->keep : nullptr;
-        auto* contacts = !seeds && (skinPatch || masked) ? &origins : nullptr;
+        MeshDeform::ContactSampling sampling;
+        if (skinPatch)
+            sampling.welds = patch ? &patchWelds : &bodyWelds;
+        sampling.midpointSeeds = seeds;
+        sampling.origins = !seeds && (skinPatch || masked) ? &origins : nullptr;
+        if (seeds && area == SqueezeArea::Lattice)
+            sampling.inside = [&](const Vector3& p) { return cage.Influence(p) > 0; };
         const auto& points = patch ? patch->points : bodyVerts;
         const auto& faces = patch ? patch->triangles : bodyTris;
         if (area == SqueezeArea::Cuffs) {
@@ -1660,12 +1683,12 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             }
         }
         else if (area == SqueezeArea::Breasts) {
-            sourceDeltas = MeshDeform::BreastDeltas(restBody, bodyVerts, bodyTris, bones, coverVerts, coverTris, options, patch, up, seeds, contacts);
+            sourceDeltas = MeshDeform::BreastDeltas(restBody, bodyVerts, bodyTris, bones, coverVerts, coverTris, options, patch, up, sampling);
             if (sourceDeltas.empty())
                 return OpResult::Fail("No contact with a breast region. Check the reference breast weights and the selected shapes.");
         }
         else {
-            auto morph = MeshDeform::MakeContactMorph(points, faces, coverVerts, coverTris, nullptr, options, normalSign, seeds, contacts);
+            auto morph = MeshDeform::MakeContactMorph(points, faces, coverVerts, coverTris, nullptr, options, normalSign, sampling);
             if (area == SqueezeArea::Lattice)
                 influence = SqueezeInfluence(cage, points, faces, coverVerts, coverTris, options, seeds, patch != nullptr);
             if (!morph.covered)
@@ -1722,19 +1745,20 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     std::vector<float> freedom;
     if (skinPatch) {
         auto& patch = *skinPatch;
-        if (!CropSqueezePatch(patch, bodyVerts, bodyTris, sourceDeltas, limb, influence, bodyWeights, radius, options.weldDistance, project.GetWorkNif()->GetTriangleLimit()))
+        if (!CropSqueezePatch(patch, bodyVerts, bodyTris, sourceDeltas, limb, influence, bodyWeights, radius, bodyWelds, project.GetWorkNif()->GetTriangleLimit()))
             return OpResult::Fail("The subdivided patch is empty or exceeds the NIF limits. Check the mask or select a smaller area.");
         if (restBody.empty())
             project.GetWorkNif()->GetVertsForShape(body, restBody);
         if (restBody.size() != bodyVerts.size())
             return OpResult::Fail("Missing rest mesh for the reference.");
-        const auto inset = PatchNormals(restBody, bodyTris);
+        const auto inset = PatchNormals(restBody, bodyTris, 0, options.weldDistance == 1e-4f && restBody == bodyVerts ? &bodyWelds : nullptr);
         for (const auto& [a, b] : patch.parents) {
             fine.push_back((bodyVerts[a] + bodyVerts[b]) * .5f);
             patch.positions.push_back(fine.back() - (inset[a] + inset[b]) * (.5f * SqueezePatchInset));
             freedom.push_back(bodyWeights.empty() ? 1.f : (bodyWeights[a] + bodyWeights[b]) * .5f);
         }
-        const auto border = MeshAnalysis::NearOpenEdges(fine, patch.triangles, 0, options.weldDistance);
+        patchWelds = MeshAnalysis::CoincidentGroups(fine, options.weldDistance);
+        const auto border = MeshAnalysis::NearOpenEdges(fine, patch.triangles, 0, patchWelds);
         for (size_t i = 0; i < fine.size(); ++i)
             if (border[i])
                 freedom[i] = 0;
@@ -1764,7 +1788,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     const auto& mask = skinPatch ? freedom : bodyWeights;
     std::vector<Vector3> normals;
     if (skinPatch || adjust)
-        normals = PatchNormals(surface, faces, normalSign);
+        normals = PatchNormals(surface, faces, normalSign, skinPatch && options.weldDistance == 1e-4f ? &patchWelds : nullptr);
     std::vector<MeshDeform::BulgeSample> bulge;
     if (adjust) {
         if (!std::isfinite(options.upperBulge) || !std::isfinite(options.lowerBulge) || options.upperBulge < 0 || options.lowerBulge < 0)
@@ -1807,7 +1831,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         if (compensate)
             lift = MeshDeform::PatchLift(surface, faces, normals, motion, response,
                                          options.depthWidth + options.bulgeWidth + radius, std::max(radius, 2 * options.bulgeWidth),
-                                         2 * SqueezePatchInset + options.extraLift, options.weldDistance);
+                                         2 * SqueezePatchInset + options.extraLift, patchWelds);
 
         auto active = patch.positions;
         for (size_t i = 0; i < surface.size(); ++i) {
@@ -1860,7 +1884,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             return OpResult::Fail("No skin patch vertices moved. Check the mask and depth.");
         patch.deltas = std::move(motion);
         if (affectBody) {
-            result = RecessSqueezeBody(patch, bodyVerts, bodyTris, response, normals, options, area == SqueezeArea::Breasts);
+            result = RecessSqueezeBody(patch, bodyVerts, bodyTris, response, normals, options, area, bodyWelds, freedom);
             if (!result.ok)
                 return result;
         }

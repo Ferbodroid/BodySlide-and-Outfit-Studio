@@ -653,10 +653,14 @@ bool AppendSurface(const std::vector<Vector3>& verts, const std::vector<Triangle
 // For each vertex of a mesh, whether it lies within distance of an open edge (a hole like the neck, wrists or
 // ankles of a body). Vertices at the same place are welded first, so split UV seams don't count as edges.
 std::vector<bool> NearOpenEdges(const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, float distance, float weldDistance) {
+	return NearOpenEdges(verts, tris, distance, CoincidentGroups(verts, weldDistance));
+}
+
+std::vector<bool> NearOpenEdges(const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, float distance, const WeldGroups& welds) {
 	std::vector<int> rep(verts.size());
 	for (size_t v = 0; v < verts.size(); v++)
 		rep[v] = static_cast<int>(v);
-	for (auto& group : CoincidentGroups(verts, weldDistance))
+	for (const auto& group : welds)
 		for (int v : group)
 			rep[v] = group.front();
 

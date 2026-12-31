@@ -36,7 +36,7 @@ struct Topology {
 	std::vector<int> weldOf; // Index into welds, or -1
 };
 
-Topology BuildTopology(const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, float weldDistance) {
+Topology BuildTopology(const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, float weldDistance, const MeshAnalysis::WeldGroups* welds = nullptr) {
 	Topology topology;
 	const size_t count = verts.size();
 	topology.neighbors.resize(count);
@@ -56,7 +56,7 @@ Topology BuildTopology(const std::vector<Vector3>& verts, const std::vector<Tria
 		list.erase(std::unique(list.begin(), list.end()), list.end());
 	}
 
-	topology.welds = MeshAnalysis::CoincidentGroups(verts, weldDistance);
+	topology.welds = welds ? *welds : MeshAnalysis::CoincidentGroups(verts, weldDistance);
 	topology.weldOf.assign(count, -1);
 	for (size_t g = 0; g < topology.welds.size(); g++)
 		for (int v : topology.welds[g])
@@ -262,8 +262,10 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
                                         const std::vector<Triangle>& coverTris,
                                         std::vector<Vector3>& normals,
                                         const ContactMorphOptions& options, float normalSign,
-                                        std::vector<bool>* midpointSeeds, std::vector<ContactOrigin>* origins) {
+                                        const ContactSampling& sampling) {
 	ContactMorph morph;
+	auto* midpointSeeds = sampling.midpointSeeds;
+	auto* origins = sampling.origins;
 	if (midpointSeeds)
 		midpointSeeds->clear();
 	const size_t count = bodyVerts.size();
@@ -274,7 +276,7 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 	if (count == 0 || coverVerts.empty() || coverTris.empty())
 		return morph;
 
-	const Topology topology = BuildTopology(bodyVerts, bodyTris, options.weldDistance);
+	const Topology topology = BuildTopology(bodyVerts, bodyTris, options.weldDistance, sampling.welds);
 	std::vector<int> all(count);
 	for (size_t i = 0; i < count; i++)
 		all[i] = static_cast<int>(i);
@@ -349,11 +351,21 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 	// has coarse contact. Test the samples subdivision will actually add.
 	if (midpointSeeds) {
 		midpointSeeds->assign(count, false);
+		// Covered endpoints outside the cage cannot seed a patch. Their
+		// shared midpoint may still have contact inside the cage.
+		std::vector<unsigned char> clipped;
+		if (sampling.inside) {
+			clipped = covered;
+			for (size_t i = 0; i < count; ++i)
+				if (covered[i] && !sampling.inside(bodyVerts[i]))
+					clipped[i] = 0;
+		}
+		const auto& seeded = sampling.inside ? clipped : covered;
 		for (size_t i = 0; i < count; ++i) {
-			if (covered[i])
+			if (seeded[i])
 				continue;
 			for (int j : topology.neighbors[i]) {
-				if (static_cast<size_t>(j) <= i || covered[j])
+				if (static_cast<size_t>(j) <= i || seeded[j])
 					continue;
 				const auto mid = (bodyVerts[i] + bodyVerts[j]) * .5f;
 				Vector3 closest;
@@ -362,7 +374,7 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 					continue;
 				auto normal = normals[i] + normals[j];
 				normal.Normalize();
-				if (mid.DistanceTo(closest) <= contact || tree.NearestRayHit(mid, normal, ray))
+				if ((!sampling.inside || sampling.inside(mid)) && (mid.DistanceTo(closest) <= contact || tree.NearestRayHit(mid, normal, ray)))
 					(*midpointSeeds)[i] = (*midpointSeeds)[j] = true;
 			}
 		}
@@ -483,9 +495,9 @@ ContactMorph MakeContactMorph(const std::vector<Vector3>& bodyVerts,
 							  const std::vector<Triangle>& coverTris,
 							  const std::vector<float>* freedom,
 							  const ContactMorphOptions& options, float normalSign,
-							  std::vector<bool>* midpointSeeds, std::vector<ContactOrigin>* origins) {
+							  const ContactSampling& sampling) {
 	std::vector<Vector3> normals;
-	auto morph = ComputeContactField(bodyVerts, bodyTris, coverVerts, coverTris, normals, options, normalSign, midpointSeeds, origins);
+	auto morph = ComputeContactField(bodyVerts, bodyTris, coverVerts, coverTris, normals, options, normalSign, sampling);
 	const size_t count = bodyVerts.size();
 	morph.deltas.resize(count);
 	if (!morph.covered)
@@ -603,7 +615,10 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
                                   const ContactMorphOptions& options,
                                   const ContactSurface* patch,
                                   const Vector3& up,
-                                  std::vector<bool>* midpointSeeds, std::vector<ContactOrigin>* origins) {
+                                  const ContactSampling& sampling) {
+    if (patch && sampling.midpointSeeds)
+        return {};
+    auto* midpointSeeds = sampling.midpointSeeds;
     if (midpointSeeds)
         midpointSeeds->clear();
     if (patch && !ValidSurface(*patch, body.size()))
@@ -655,7 +670,7 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
     const auto& points = patch ? patch->points : body;
     const auto& faces = patch ? patch->triangles : triangles;
     std::vector<Vector3> contactNormals;
-    const auto morph = ComputeContactField(points, faces, cover, coverTris, contactNormals, contact, patch ? patch->normalSign : 0.f, patch ? nullptr : midpointSeeds, origins);
+    const auto morph = ComputeContactField(points, faces, cover, coverTris, contactNormals, contact, patch ? patch->normalSign : 0.f, sampling);
     if (midpointSeeds)
         for (size_t i = 0; i < midpointSeeds->size(); ++i)
             if ((sides[0].weights.empty() || !sides[0].weights[i]) && (sides[1].weights.empty() || !sides[1].weights[i]))
@@ -1078,12 +1093,12 @@ std::vector<Vector3> PatchLift(const std::vector<Vector3>& body,
                                std::vector<Vector3> normals,
                                const std::vector<Vector3>& deltas,
                                const std::vector<float>& support,
-                               float width, float fade, float clearance, float weldDistance) {
+                               float width, float fade, float clearance, const MeshAnalysis::WeldGroups& welds) {
     const size_t count = body.size();
     if (normals.size() != count || deltas.size() != count || support.size() != count || width <= 0 || fade <= 0)
         return {};
 
-    const auto topology = BuildTopology(body, triangles, weldDistance);
+    const auto topology = BuildTopology(body, triangles, 0, &welds);
     std::vector<int> active;
     for (size_t i = 0; i < count; ++i)
         if (support[i] > 0)

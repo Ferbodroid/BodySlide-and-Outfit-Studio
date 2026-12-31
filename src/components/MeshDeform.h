@@ -8,6 +8,7 @@ See the included LICENSE file
 #include "Object3d.hpp"
 #include "MeshAnalysis.h"
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -75,6 +76,14 @@ struct ContactOrigin {
     int sample = -1;
 };
 
+// Optional per-surface inputs and outputs for the two skin patch passes.
+struct ContactSampling {
+    const MeshAnalysis::WeldGroups* welds = nullptr;
+    std::vector<bool>* midpointSeeds = nullptr;
+    std::vector<ContactOrigin>* origins = nullptr;
+    std::function<bool(const nifly::Vector3&)> inside;
+};
+
 // A body morph for an outfit that presses into it, e.g. a tight top squishing the breasts: the body under the cover
 // sinks in, smoothly from the edge of the covered area, and swells out just past it. Distances are measured along the
 // body's surface, so the shape follows the cover's outline without the creases of a box mask. freedom (optional, 0 to 1
@@ -85,8 +94,7 @@ ContactMorph MakeContactMorph(const std::vector<nifly::Vector3>& bodyVerts,
 							  const std::vector<nifly::Triangle>& coverTris,
 							  const std::vector<float>* freedom,
 							  const ContactMorphOptions& options, float normalSign = 0,
-							  std::vector<bool>* midpointSeeds = nullptr,
-							  std::vector<ContactOrigin>* origins = nullptr);
+							  const ContactSampling& sampling = {});
 
 // Optional subdivided evaluation surface. Locate anatomical landmarks on
 // the full reference first. Each sample belongs to one original edge (or vertex).
@@ -108,8 +116,7 @@ std::vector<nifly::Vector3> BreastDeltas(const std::vector<nifly::Vector3>& rest
                                          const ContactMorphOptions& options,
                                          const ContactSurface* patch = nullptr,
                                          const nifly::Vector3& up = {0, 0, 1},
-                                         std::vector<bool>* midpointSeeds = nullptr,
-                                         std::vector<ContactOrigin>* origins = nullptr);
+                                         const ContactSampling& sampling = {});
 
 // Find the upper rim of a sleeve or stocking on the rest mesh. Evaluate its displacement
 // on the active shape, returning an empty vector when no complete, close-fitting rim is found.
@@ -150,7 +157,7 @@ std::vector<nifly::Vector3> PatchLift(const std::vector<nifly::Vector3>& body,
                                      std::vector<nifly::Vector3> normals,
                                      const std::vector<nifly::Vector3>& deltas,
                                      const std::vector<float>& support,
-                                     float width, float fade, float clearance, float weldDistance);
+                                     float width, float fade, float clearance, const MeshAnalysis::WeldGroups& welds);
 
 // Share the original and displaced distance queries across all followers.
 // The original vertices and triangles must outlive these queries.

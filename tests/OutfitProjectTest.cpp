@@ -1309,6 +1309,58 @@ TEST_CASE("A narrow strap can press between the original reference vertices", "[
     CHECK(plan.heat.at(edge - plan.parents.begin()) < -.1f);
 }
 
+TEST_CASE("Lattice keeps midpoint contact and clears the body between coarse columns", "[OutfitProject][Squeeze][lattice]") {
+    ProjectFixture f(.1f);
+    auto* nif = f.project.GetWorkNif();
+    auto strap = *nif->GetVertsForShape(f.skirt);
+    for (auto& p : strap)
+        p.x = 4.45f + .01f * p.x;
+    nif->SetVertsForShape(f.skirt, strap);
+    f.host.BuildMeshes();
+
+    const auto distance = GENERATE(.16f, .55f);
+    const auto falloff = GENERATE(.1f, .5f);
+    const bool locked = GENERATE(false, true);
+    auto* mesh = f.host.GetShapeMesh("Body");
+    if (locked) {
+        std::vector<float> mask(mesh->nVerts);
+        mask[59] = 1;
+        REQUIRE(MaskOps::SetMask(*mesh, mask));
+    }
+    MeshDeform::ContactMorphOptions options;
+    options.contactDistance = distance;
+    options.tentDistance = options.bulge = options.smoothing = 0;
+    options.depthWidth = .3f;
+    options.depth = .25f;
+    SqueezeLattice cage;
+    cage.expansion = .16f;
+    cage.falloff = falloff;
+    UndoStateProject state;
+    SqueezePatch plan;
+    auto solve = [&]() {
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, .4f, state, SqueezeArea::Lattice, &plan, &cage);
+    };
+    REQUIRE(solve().ok);
+    REQUIRE(plan.bodyDiffs.empty());
+    REQUIRE(state.usss.size() == 2);
+    const auto patch = plan.deltas;
+    const auto outfit = state.usss.back().restDiffs;
+    options.affectBody = true;
+    REQUIRE(solve().ok);
+    CHECK(plan.deltas == patch);
+    CHECK(state.usss.back().restDiffs == outfit);
+    const auto mid = std::find_if(plan.parents.begin(), plan.parents.end(), [](const auto& e) { return e.p1 == 59 && e.p2 == 60; });
+    REQUIRE(mid != plan.parents.end());
+    const size_t i = mid - plan.parents.begin();
+    CHECK(plan.heat[i] < -.01f);
+    CHECK(plan.bodyDiffs.count(59) == (locked ? 0 : 1));
+    CHECK_FALSE(plan.bodyDiffs.count(58));
+    REQUIRE(plan.bodyDiffs.count(60));
+    const float body = .5f * (plan.bodyDiffs.at(60).z + (locked ? 0 : plan.bodyDiffs.at(59).z));
+    const float gap = body - (plan.positions[i].z + plan.deltas[i].z);
+    CHECK(gap >= options.bodyGap * (locked ? .5f : 1.f) - 1e-5f);
+}
+
 TEST_CASE("Several squeeze patches retain their own names, geometry and slider data", "[OutfitProject][Squeeze]") {
     ProjectFixture f(.1f);
     TempFolder folder;

@@ -87,10 +87,12 @@ nifly::Vector3 HeatmapColor(float t);
 // the mean delta of its neighbors. 0 for vertices that don't move.
 std::vector<float> VertexRoughness(const std::vector<nifly::Triangle>& tris, const std::vector<nifly::Vector3>& deltas, float moveThreshold = 1e-4f);
 
+using WeldGroups = std::vector<std::vector<int>>;
+
 // Groups of two or more points closer to each other than tolerance, e.g. the copies of a vertex along a
 // split UV or normal seam, or the vertices where two shapes meet. Points of several meshes can be passed
 // together. Each point is in at most one group.
-std::vector<std::vector<int>> CoincidentGroups(const std::vector<nifly::Vector3>& points, float tolerance);
+WeldGroups CoincidentGroups(const std::vector<nifly::Vector3>& points, float tolerance);
 
 // Append one indexed surface. Reject invalid indices and overflow before changing either output.
 bool AppendSurface(const std::vector<nifly::Vector3>& verts, const std::vector<nifly::Triangle>& tris,
@@ -98,6 +100,7 @@ bool AppendSurface(const std::vector<nifly::Vector3>& verts, const std::vector<n
 
 // Within distance of a boundary vertex after welding split seams.
 std::vector<bool> NearOpenEdges(const std::vector<nifly::Vector3>& verts, const std::vector<nifly::Triangle>& tris, float distance, float weldDistance);
+std::vector<bool> NearOpenEdges(const std::vector<nifly::Vector3>& verts, const std::vector<nifly::Triangle>& tris, float distance, const WeldGroups& welds);
 
 // Connected pieces of a mesh: vertices joined by triangles, or closer than weldDistance (split seams).
 // Only vertices with include set take part, when it's given; the others get -1. Parts are numbered by
