@@ -1285,6 +1285,15 @@ TEST_CASE("A narrow strap can press between the original reference vertices", "[
     previous[59] = true;
     CHECK(plan.Overlaps(previous));
 
+    if (area == SqueezeArea::Lattice) {
+        // The cage fits between the two coarse columns. Only the new midpoint is inside.
+        SqueezeLattice cage;
+        cage.expansion = .16f;
+        cage.falloff = .1f;
+        REQUIRE(f.ops.PrepareSqueeze({f.skirt}, {}, options, .4f, state, area, &plan, &cage).ok);
+        CHECK(plan.Overlaps(previous));
+    }
+
     // A second piece has ordinary contact on the coarse grid.
     auto* other = f.project.DuplicateShape(f.skirt, "Other");
     REQUIRE(other);
@@ -1650,6 +1659,25 @@ TEST_CASE("A bracelet squeezes only the limb it surrounds, with room for a bulge
     auto* band = nif->CreateShapeFromData("Band", &vertices, &triangles, nullptr);
     f.host.BuildMeshes();
 
+    SECTION("Midpoint contact on the other limb cannot seed the patch") {
+        // A thin band between rows touches the first limb at its vertices,
+        // but reaches the second only at the midpoints of vertical edges.
+        for (auto& v : vertices)
+            v.z = .25f + .025f * v.z;
+        nif->SetVertsForShape(band, vertices);
+        f.host.BuildMeshes();
+        MeshDeform::ContactMorphOptions options;
+        options.contactDistance = .28f;
+        options.tentDistance = options.bulge = options.smoothing = 0;
+        options.depth = .2f;
+        UndoStateProject state;
+        SqueezePatch patch;
+        REQUIRE(f.ops.PrepareSqueeze({band}, {}, options, .6f, state, SqueezeArea::Lattice, &patch).ok);
+        CHECK(patch.keep.at(12 * 32));
+        CHECK(std::none_of(patch.keep.begin() + second, patch.keep.end(), [](bool keep) { return keep; }));
+        return;
+    }
+
     SECTION("Automatic cuffs evaluate the same rim on the subdivided patch") {
         f.project.CreateSkinning(limbs);
         std::unordered_map<uint16_t, float> upper, lower;
@@ -2006,10 +2034,10 @@ TEST_CASE("Only contributing shapes determine the skin patch slot", "[OutfitProj
     nif->SetShapePartitions(f.skirt, slot, std::vector<int>(f.skirt->GetNumTriangles(), 0));
     const bool masked = GENERATE(false, true);
     if (!masked) {
-        auto far = *nif->GetVertsForShape(f.skirt);
-        for (auto& v : far)
+        auto distantVerts = *nif->GetVertsForShape(f.skirt);
+        for (auto& v : distantVerts)
             v.z = 5.f;
-        nif->SetVertsForShape(f.skirt, far);
+        nif->SetVertsForShape(f.skirt, distantVerts);
     }
     f.host.BuildMeshes();
     if (masked)

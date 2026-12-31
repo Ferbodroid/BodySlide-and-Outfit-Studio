@@ -1109,12 +1109,36 @@ static constexpr float SqueezePatchInset = 0.01f;
 static std::vector<float> SqueezeInfluence(const SqueezeLattice& cage,
                                            const std::vector<Vector3>& body, const std::vector<Triangle>& bodyTris,
                                            const std::vector<Vector3>& cover, const std::vector<Triangle>& coverTris,
-                                           const MeshDeform::ContactMorphOptions& options) {
+                                           const MeshDeform::ContactMorphOptions& options, std::vector<bool>* seeds, bool subdivided) {
     std::vector<float> weights(body.size());
     std::vector<bool> inside(body.size());
     for (size_t i = 0; i < body.size(); i++) {
         weights[i] = cage.Influence(body[i]);
         inside[i] = weights[i] > 0;
+    }
+    // Include the parents of contacts that exist only after subdivision in
+    // the limb vote. Keep the actual falloff at each coarse vertex unchanged.
+    if (seeds && std::find(seeds->begin(), seeds->end(), true) != seeds->end()) {
+        std::vector<bool> selected(body.size());
+        auto edge = [&](uint16_t a, uint16_t b) {
+            if ((*seeds)[a] && (*seeds)[b] && cage.Influence((body[a] + body[b]) * .5f) > 0) {
+                selected[a] = selected[b] = true;
+                inside[a] = inside[b] = true;
+            }
+        };
+        for (const auto& t : bodyTris) {
+            edge(t.p1, t.p2);
+            edge(t.p2, t.p3);
+            edge(t.p3, t.p1);
+        }
+        seeds->swap(selected);
+    }
+    // ConnectedParts requires whole faces. A narrow cage can contain a
+    // single row of new edges, so complete those faces for connectivity only.
+    if (subdivided) {
+        for (const auto& t : bodyTris)
+            if ((weights[t.p1] > 0) + (weights[t.p2] > 0) + (weights[t.p3] > 0) == 2)
+                inside[t.p1] = inside[t.p2] = inside[t.p3] = true;
     }
     int count = 0;
     const auto parts = MeshAnalysis::ConnectedParts(body, bodyTris, options.weldDistance, &inside, &count);
@@ -1144,8 +1168,11 @@ static std::vector<float> SqueezeInfluence(const SqueezeLattice& cage,
         }
     }
     for (size_t i = 0; i < body.size(); i++)
-        if (parts[i] < 0 || !keep[parts[i]])
+        if (parts[i] < 0 || !keep[parts[i]]) {
             weights[i] = 0;
+            if (seeds && !seeds->empty())
+                (*seeds)[i] = false;
+        }
     return weights;
 }
 
@@ -1582,7 +1609,6 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         }
         grid.SetRotationDegrees(cage.degrees);
         cage.grid = grid;
-        influence = SqueezeInfluence(cage, bodyVerts, bodyTris, coverVerts, coverTris, options);
     }
     // The unpatched path evaluates this once, on the full reference. With
     // a patch the first pass selects faces only. Re-evaluate pressure at
@@ -1640,6 +1666,8 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         }
         else {
             auto morph = MeshDeform::MakeContactMorph(points, faces, coverVerts, coverTris, nullptr, options, normalSign, seeds, contacts);
+            if (area == SqueezeArea::Lattice)
+                influence = SqueezeInfluence(cage, points, faces, coverVerts, coverTris, options, seeds, patch != nullptr);
             if (!morph.covered)
                 return OpResult::Fail("No contact found. Check the pressing shapes or increase the contact distance.");
             if (area == SqueezeArea::Lattice) {
@@ -1710,8 +1738,6 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         for (size_t i = 0; i < fine.size(); ++i)
             if (border[i])
                 freedom[i] = 0;
-        if (area == SqueezeArea::Lattice)
-            influence = SqueezeInfluence(cage, fine, patch.triangles, coverVerts, coverTris, options);
         const MeshDeform::ContactSurface surface{fine, patch.triangles, patch.parents, normalSign};
         result = pressure(&surface, freedom);
         if (!result.ok)
