@@ -1495,7 +1495,8 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
                                           UndoStateProject& state,
                                           SqueezeArea area,
                                           SqueezePatch* skinPatch,
-                                          SqueezeLattice* lattice) {
+                                          SqueezeLattice* lattice,
+                                          const std::vector<NiShape*>& thinStraps) {
     NiShape* body = project.GetBaseShape();
     state = {};
     if (lattice)
@@ -1528,6 +1529,10 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     std::vector<Cuff> cuffs;
     std::vector<SqueezeSource> sources(covers.size());
     std::vector<SqueezeFace> originals;
+    std::vector<bool> thinFaces;
+    auto thin = [&](NiShape* shape) {
+        return std::find(thinStraps.begin(), thinStraps.end(), shape) != thinStraps.end();
+    };
     auto load = [&](NiShape* shape, SqueezeSource& source) {
         project.GetMorphedVerts(shape, source.local);
         auto* mesh = GetMesh(shape->name.get());
@@ -1580,6 +1585,8 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         }
         else if (!MeshAnalysis::AppendSurface(verts, tris, coverVerts, coverTris))
             return OpResult::Fail("More than 65535 vertices in the pressing surfaces.");
+        else if (!thinStraps.empty())
+            thinFaces.resize(coverTris.size(), thin(shape));
     }
     if (coverTris.empty() && cuffs.empty())
         return OpResult::Fail(area == SqueezeArea::OpenEdges ? "No unmasked open edges. Check the masks or use Whole surface."
@@ -1641,6 +1648,8 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         if (skinPatch)
             sampling.welds = patch ? &patchWelds : &bodyWelds;
         sampling.midpointSeeds = seeds;
+        if (!thinFaces.empty())
+            sampling.thinFaces = &thinFaces;
         sampling.origins = !seeds && (skinPatch || masked) ? &origins : nullptr;
         if (seeds && area == SqueezeArea::Lattice)
             sampling.inside = [&](const Vector3& p) { return cage.Influence(p) > 0; };
@@ -1653,7 +1662,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             for (const auto& piece : cuffs) {
                 const auto& source = sources[piece.index];
                 std::vector<bool> region;
-                const auto cuff = MeshDeform::CuffDeltas(restBody, bodyVerts, bodyTris, bones, piece.rest, piece.active, options, &region, patch);
+                const auto cuff = MeshDeform::CuffDeltas(restBody, bodyVerts, bodyTris, bones, piece.rest, piece.active, options, &region, patch, thin(covers[piece.index]));
                 if (cuff.empty())
                     return OpResult::Fail("No close-fitting upper arm or thigh cuff on " + covers[piece.index]->name.get() + ". Check the reference weights or use Unmasked area.");
                 std::vector<float> freedom;
@@ -1955,10 +1964,11 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
                 deltas[i] += (lift[t.p1] * h.u + lift[t.p2] * h.v + lift[t.p3] * h.w) * fade;
             }
         }
-        if (isCuff || skinPatch || area == SqueezeArea::Breasts) {
+        const bool checkFaces = isCuff || (pressing && thin(shape));
+        if (checkFaces || skinPatch || area == SqueezeArea::Breasts) {
             if (!clearance)
                 clearance.emplace(surface, faces, surfaceDeltas, radius, normalSign);
-            if (isCuff)
+            if (checkFaces)
                 clearance->FitCuff(points, source.triangles, deltas);
             else
                 clearance->Restore(points, deltas, true);

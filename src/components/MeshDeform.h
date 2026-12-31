@@ -82,6 +82,7 @@ struct ContactSampling {
     std::vector<bool>* midpointSeeds = nullptr;
     std::vector<ContactOrigin>* origins = nullptr;
     std::function<bool(const nifly::Vector3&)> inside;
+    const std::vector<bool>* thinFaces = nullptr; // Per triangle of the combined pressure surface
 };
 
 // A body morph for an outfit that presses into it, e.g. a tight top squishing the breasts: the body under the cover
@@ -128,7 +129,8 @@ std::vector<nifly::Vector3> CuffDeltas(const std::vector<nifly::Vector3>& restBo
                                        const std::vector<nifly::Vector3>& cover,
                                        const ContactMorphOptions& options,
                                        std::vector<bool>* limb = nullptr,
-                                       const ContactSurface* patch = nullptr);
+                                       const ContactSurface* patch = nullptr,
+                                       bool thinStrap = false);
 
 struct BulgeSample {
 	nifly::Vector3 normal;

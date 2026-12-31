@@ -59,6 +59,27 @@ void MakeSphere(float radius, int rings, int segments, std::vector<Vector3>& ver
 }
 } // namespace
 
+TEST_CASE("A nearby panel cannot reverse a thin strap during Squeeze smoothing", "[MeshDeform][Squeeze]") {
+    std::vector<Vector3> body;
+    std::vector<Triangle> tris;
+    MakeGrid(48, .25f, body, tris);
+    const std::vector<Vector3> cloth{
+        {1, 3.9f, .1f}, {11, 3.9f, .1f}, {1, 4.1f, .1f}, {11, 4.1f, .1f},
+        {1, 6.5f, .1f}, {11, 6.5f, .1f}, {1, 11.5f, .1f}, {11, 11.5f, .1f}};
+    const std::vector<Triangle> faces{{0, 1, 2}, {1, 3, 2}, {4, 5, 6}, {5, 7, 6}};
+    const std::vector<bool> thin{true, true, false, false};
+    MeshDeform::ContactSampling sampling;
+    sampling.thinFaces = &thin;
+    MeshDeform::ContactMorphOptions options;
+    options.contactDistance = .25f;
+    const auto morph = MeshDeform::MakeContactMorph(body, tris, cloth, faces, nullptr, options, 1.f, sampling);
+    const MeshDeform::ContactSampler sampler(body, tris, 2.5f);
+    const auto movement = sampler.Sample(morph.deltas, {{6, 4, .1f}, {6, 9, .1f}});
+    REQUIRE(movement.size() == 2);
+    CHECK(movement[0].z < -.01f);
+    CHECK(movement[1].z < movement[0].z);
+}
+
 TEST_CASE("Automatic breast squeeze separates contact, bone influence and outward swell", "[MeshDeform][Squeeze]") {
     std::vector<Vector3> rest, cover;
     std::vector<Triangle> tris, cloth;
@@ -275,6 +296,18 @@ TEST_CASE("Automatic cuffs use the weighted limb axis and the active surface", "
     CHECK(d[52 * sides].y > 0.1f);
     CHECK(d[30 * sides].IsZero(true));
     CHECK(d[64 * sides].IsZero(true));
+
+    // Keep the normal profile on a sleeve, but put the pressure peak
+    // on the band when the hem is thinner than the default peak distance.
+    const std::vector<Vector3> band(sleeve.end() - 2 * sides, sleeve.end());
+    auto thin = [&](const std::vector<Vector3>& garment) {
+        return MeshDeform::CuffDeltas(body, body, tris, bones, garment, garment, {}, nullptr, nullptr, true);
+    };
+    CHECK(thin(sleeve) == d);
+    const auto narrow = thin(band);
+    REQUIRE(narrow.size() == body.size());
+    CHECK(narrow[48 * sides].y < narrow[46 * sides].y);
+    CHECK(narrow[48 * sides].y < solve(band).at(48 * sides).y);
 
     // A nearby piece of torso shares some upper-arm influence. It sits in
     // the bulge band and within smoothing distance of the arm.

@@ -290,21 +290,26 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     wxDialog dlg(this, wxID_ANY, _("Squeeze"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
     auto* layout = new wxBoxSizer(wxVERTICAL);
     layout->Add(new wxStaticText(&dlg, wxID_ANY, wxString::Format(_("Reference: %s"), wxString::FromUTF8(body->name.get()))), 0, wxALL, 10);
-    auto* lists = new wxFlexGridSizer(2, 5, 10);
+    auto* lists = new wxFlexGridSizer(3, 5, 10);
     lists->AddGrowableCol(0);
     lists->AddGrowableCol(1);
+    lists->AddGrowableCol(2);
     lists->AddGrowableRow(1);
     lists->Add(new wxStaticText(&dlg, wxID_ANY, _("Press into reference")));
     lists->Add(new wxStaticText(&dlg, wxID_ANY, _("Move with reference")));
-    auto makeList = [&]() {
+    lists->Add(new wxStaticText(&dlg, wxID_ANY, _("Thin straps")));
+    auto makeList = [&](bool checked) {
         auto* list = new wxCheckListBox(&dlg, wxID_ANY, wxDefaultPosition, dlg.FromDIP(wxSize(175, 100)), names);
         for (unsigned i = 0; i < list->GetCount(); i++)
-            list->Check(i);
+            list->Check(i, checked);
         lists->Add(list, 1, wxEXPAND);
         return list;
     };
-    auto* press = makeList();
-    auto* follow = makeList();
+    auto* press = makeList(true);
+    auto* follow = makeList(true);
+    auto* straps = makeList(false);
+    straps->SetToolTip(_("Strengthen narrow contact on checked pressing shapes. Mask areas that should not press. "
+                         "Move with reference still controls which shapes move."));
     layout->Add(lists, 1, wxEXPAND | wxLEFT | wxRIGHT, 10);
 
     MeshDeform::ContactMorphOptions options;
@@ -466,10 +471,13 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto state = std::make_unique<UndoStateProject>();
     SqueezePatch plan;
     auto settings = [&]() {
-        std::vector<NiShape*> covers, followers;
+        std::vector<NiShape*> covers, followers, thin;
         for (unsigned i = 0; i < shapes.size(); i++) {
-            if (press->IsChecked(i))
+            if (press->IsChecked(i)) {
                 covers.push_back(shapes[i]);
+                if (straps->IsChecked(i))
+                    thin.push_back(shapes[i]);
+            }
             if (follow->IsChecked(i))
                 followers.push_back(shapes[i]);
         }
@@ -483,7 +491,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
                                patch->IsChecked() && compensate->IsChecked(), patch->IsChecked() && affectBody->IsChecked(),
                                patch->IsChecked() && compensate->IsChecked() ? extraLift->GetValue() : 0.0,
                                patch->IsChecked() && affectBody->IsChecked() ? bodyGap->GetValue() : 0.0,
-                               upper->GetValue(), useCuffs() ? 100.0 : lower->GetValue());
+                               upper->GetValue(), useCuffs() ? 100.0 : lower->GetValue(), std::move(thin));
     };
     auto last = settings();
     std::optional<OpResult> prepared;
@@ -590,7 +598,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         if (!prepared || !unchanged) {
             last = std::move(next);
             const auto& [covers, followers, mode, makePatch, d, w, b, bw, dist, gap, smoothing, placement, mirrored,
-                         liftPatch, moveBody, lift, gapUnderPatch, upperPercent, lowerPercent] = last;
+                         liftPatch, moveBody, lift, gapUnderPatch, upperPercent, lowerPercent, thin] = last;
             if (mode == SqueezeArea::Lattice) {
                 cage.mirrorX = mirrored;
                 cage.expansion = placement[0];
@@ -614,7 +622,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             options.contactDistance = static_cast<float>(dist);
             options.tentDistance = static_cast<float>(gap);
             ProjectOperations ops(*project, editor);
-            prepared = ops.PrepareSqueeze(covers, followers, options, static_cast<float>(smoothing), *state, mode, makePatch ? &plan : nullptr, &cage);
+            prepared = ops.PrepareSqueeze(covers, followers, options, static_cast<float>(smoothing), *state, mode, makePatch ? &plan : nullptr, &cage, thin);
             updateNote();
         }
         if (!prepared->ok) {
@@ -695,6 +703,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     mirrorX->Bind(wxEVT_CHECKBOX, changed);
     press->Bind(wxEVT_CHECKLISTBOX, changed);
     follow->Bind(wxEVT_CHECKLISTBOX, changed);
+    straps->Bind(wxEVT_CHECKLISTBOX, changed);
     area->Bind(wxEVT_CHOICE, [&](wxCommandEvent& event) {
         lower->Enable(!useCuffs());
         if (showCage->IsShown() != useLattice()) {

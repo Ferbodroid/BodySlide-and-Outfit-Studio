@@ -425,7 +425,8 @@ public:
                             UndoStateProject& state,
                             SqueezeArea area = SqueezeArea::Surface,
                             SqueezePatch* skinPatch = nullptr,
-                            SqueezeLattice* lattice = nullptr);
+                            SqueezeLattice* lattice = nullptr,
+                            const std::vector<nifly::NiShape*>& thinStraps = {});
 
     // Create a slider on the skin patch, its followers and optionally the reference.
     OpResult CreateSqueezePatch(UndoStateProject& state, const SqueezePatch& plan, const std::string& sliderName, const std::vector<nifly::NiShape*>& covers);

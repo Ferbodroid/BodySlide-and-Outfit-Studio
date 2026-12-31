@@ -255,6 +255,10 @@ UntangleResult UntangleFlips(const std::vector<Vector3>& before,
 
 static constexpr float MinContactOffset = 0.002f;
 
+static float ContactDepth(float depth, float u) {
+	return depth * (1.0f - std::exp(-u * u));
+}
+
 // Keep the continuous contact profile until the caller applies its pressure response.
 static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
                                         const std::vector<Triangle>& bodyTris,
@@ -266,6 +270,10 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 	ContactMorph morph;
 	auto* midpointSeeds = sampling.midpointSeeds;
 	auto* origins = sampling.origins;
+	const bool straps = sampling.thinFaces && sampling.thinFaces->size() == coverTris.size();
+	std::vector<ContactOrigin> localOrigins;
+	if (straps && !origins)
+		origins = &localOrigins;
 	if (midpointSeeds)
 		midpointSeeds->clear();
 	const size_t count = bodyVerts.size();
@@ -431,13 +439,13 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 		morph.edgeDistance[i] = dist == FLT_MAX ? (under ? FLT_MAX : -FLT_MAX) : (under ? dist : -dist);
 		if (under) {
 			const float u = dist == FLT_MAX ? FLT_MAX : dist / depthWidth;
-			morph.offsets[i] = u == FLT_MAX ? -options.depth : -options.depth * (1.0f - std::exp(-u * u));
+			morph.offsets[i] = u == FLT_MAX ? -options.depth : -ContactDepth(options.depth, u);
 		}
 	}
 
 	// Swells out past the edge, as much as the covered body next to it sank: a thin strap that barely presses in
 	// pushes little out
-	if (options.depth > 0.0f && options.bulge != 0.0f) {
+	if (options.depth > 0.0f && (options.bulge != 0.0f || straps)) {
 		std::vector<int> coveredList;
 		std::vector<Vector3> coveredVerts;
 		for (size_t i = 0; i < count; i++)
@@ -448,17 +456,51 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 		// Far enough in to reach the depth the covered area has, not only its shallow edge
 		const float nearRadius = (depthWidth + bulgeWidth) * 2.0f;
 		const PointGrid grid(coveredVerts, nearRadius);
-		// Workers read only covered offsets and write only uncovered offsets.
-		ParallelForDynamic(count, 2048, 256, [&](size_t begin, size_t end) {
-			for (size_t i = begin; i < end; i++) {
-				if (covered[i] != 0 || distance[i] == FLT_MAX)
+		// Estimate the local half-width from the deepest nearby contact.
+		// A broad panel has deep neighbors even at its rim. A strap does not.
+		std::vector<float> widths;
+		if (straps) {
+			widths.resize(count, depthWidth);
+			for (int i : coveredList) {
+				if (distance[i] >= depthWidth || !(*sampling.thinFaces)[(*origins)[i].face])
 					continue;
-				float sank = 0.0f;
-				grid.ForEachWithin(bodyVerts[i], nearRadius, [&](int c, float) { sank = std::max(sank, -morph.offsets[coveredList[c]]); });
-				const float x = distance[i] / bulgeWidth;
-				morph.offsets[i] = options.bulge * std::min(sank / options.depth, 1.0f) * x * x * std::exp(2.0f * (1.0f - x));
+				float width = distance[i];
+				grid.ForEachWithin(bodyVerts[i], depthWidth, [&](int c, float) {
+					width = std::max(width, distance[coveredList[c]]);
+				});
+				widths[i] = std::min(width, depthWidth);
 			}
-		});
+		}
+		if (options.bulge != 0.0f) {
+			// Workers read only covered offsets and write only uncovered offsets.
+			ParallelForDynamic(count, 2048, 256, [&](size_t begin, size_t end) {
+				for (size_t i = begin; i < end; i++) {
+					if (covered[i] != 0 || distance[i] == FLT_MAX)
+						continue;
+					float sank = 0.0f;
+					// Limit the strap's swell to its own contact width, so a
+					// nearby panel cannot push the groove back out during smoothing.
+					const float width = straps ? widths[(*origins)[i].sample] : depthWidth;
+					if (width < depthWidth)
+						sank = ContactDepth(options.depth, width / depthWidth);
+					else
+						grid.ForEachWithin(bodyVerts[i], nearRadius, [&](int c, float) { sank = std::max(sank, -morph.offsets[coveredList[c]]); });
+					const float x = distance[i] / bulgeWidth;
+					morph.offsets[i] = options.bulge * std::min(sank / options.depth, 1.0f) * x * x * std::exp(2.0f * (1.0f - x));
+				}
+			});
+		}
+		// Apply the same quarter-width profile as the lower cup after
+		// computing the swell, fading it out as the contact gets wider.
+		if (straps) {
+			for (int i : coveredList) {
+				if (widths[i] >= depthWidth)
+					continue;
+				const float u = 4 * distance[i] / depthWidth;
+				const float target = -ContactDepth(options.depth, u);
+				morph.offsets[i] += (target - morph.offsets[i]) * (1.0f - widths[i] / depthWidth);
+			}
+		}
 	}
 
 	// Smoothed over the surface, which rounds the turn at the edge
@@ -737,7 +779,7 @@ std::vector<Vector3> BreastDeltas(const std::vector<Vector3>& restBody,
                     // Reach full depth over a quarter of the normal width on
                     // the underside. Blend depths directly, even for tiny contacts.
                     const float u = 4 * morph.edgeDistance[i] / std::max(contact.depthWidth, 1e-3f);
-                    const float narrow = -options.depth * (1 - std::exp(-u * u));
+                    const float narrow = -ContactDepth(options.depth, u);
                     supported = offset + SmoothStep(-height / 0.5f) * (narrow - offset);
                 }
                 else if (offset < 0)
@@ -859,7 +901,8 @@ std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
                                const std::vector<Vector3>& cover,
                                const ContactMorphOptions& options,
                                std::vector<bool>* limb,
-                               const ContactSurface* patch) {
+                               const ContactSurface* patch,
+                               bool thinStrap) {
     if (patch && !ValidSurface(*patch, body.size()))
         return {};
     if (restBody.size() != body.size() || restCover.size() != cover.size() || cover.empty() || triangles.empty() || weights.empty())
@@ -896,14 +939,18 @@ std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
             const auto& t = triangles[hit.triangle];
             return group.upper[t.p1] * hit.u + group.upper[t.p2] * hit.v + group.upper[t.p3] * hit.w > 0.1f;
         };
-        std::array<float, sectors> rim;
+        std::array<float, sectors> rim, bottom;
+        bottom.fill(FLT_MAX);
         rim.fill(-FLT_MAX);
         for (size_t i = 0; i < rest.size(); i++) {
             if (!onLimb(rest[i]))
                 continue;
             const Vector3 p = restCover[i] - frame.center;
-            auto& height = rim[static_cast<int>(angle(p)) % sectors];
-            height = std::max(height, p.dot(frame.axis));
+            const int sector = static_cast<int>(angle(p)) % sectors;
+            const float height = p.dot(frame.axis);
+            rim[sector] = std::max(rim[sector], height);
+            if (thinStrap)
+                bottom[sector] = std::min(bottom[sector], height);
         }
         bool complete = true;
         for (int s = 0; s < sectors; s++)
@@ -948,7 +995,14 @@ std::vector<Vector3> CuffDeltas(const std::vector<Vector3>& restBody,
             const float f = a - s;
             const float height = rim[s % sectors] * (1 - f) + rim[(s + 1) % sectors] * f;
             const float d = (height - p.dot(frame.axis)) / frame.radius;
-            const float sink = lobe(d - 0.3f, 0.5f * options.depthWidth / defaults.depthWidth);
+            // A narrow band can end before the normal pressure peak. Keep
+            // the groove between the rims without moving it on long sleeves.
+            float peak = 0.3f;
+            if (thinStrap) {
+                const float low = bottom[s % sectors] * (1 - f) + bottom[(s + 1) % sectors] * f;
+                peak = std::min(peak, (height - low) * .5f / frame.radius);
+            }
+            const float sink = lobe(d - peak, 0.5f * options.depthWidth / defaults.depthWidth);
             const float swell = lobe(d + 0.5f, 0.6f * options.bulgeWidth / defaults.bulgeWidth);
             const float offset = frame.radius * (0.12f * options.bulge / defaults.bulge * swell - 0.18f * options.depth / defaults.depth * sink);
             if (std::abs(offset) > std::abs(offsets[i]))

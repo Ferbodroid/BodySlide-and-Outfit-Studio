@@ -1950,6 +1950,50 @@ TEST_CASE("A single masked pressure vertex stays locked through smoothing", "[Ou
     CHECK_FALSE(state.usss.back().restDiffs.count(24));
 }
 
+TEST_CASE("Thin straps follow the selected pressure shape across Squeeze modes", "[OutfitProject][Squeeze]") {
+    const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::Unmasked, SqueezeArea::OpenEdges, SqueezeArea::Lattice, SqueezeArea::Breasts);
+    const bool patch = GENERATE(false, true);
+    ProjectFixture f(.1f);
+    if (area == SqueezeArea::Breasts)
+        f.AddBreastWeights();
+    auto* nif = f.project.GetWorkNif();
+    auto* band = f.project.DuplicateShape(f.skirt, "Band");
+    REQUIRE(band);
+    for (auto* shape : {f.skirt, band}) {
+        auto verts = *nif->GetVertsForShape(shape);
+        for (auto& v : verts)
+            v.x = (shape == band ? 6.8f : 2.8f) + .04f * v.x;
+        nif->SetVertsForShape(shape, verts);
+    }
+    f.host.BuildMeshes();
+    MeshDeform::ContactMorphOptions options;
+    options.depth = .4f;
+    options.depthWidth = 2.f;
+    options.smoothing = 0;
+    options.bulge = 0;
+    SqueezePatch plan;
+    UndoStateProject state;
+    auto solve = [&](const std::vector<NiShape*>& thin) {
+        auto result = f.ops.PrepareSqueeze({f.skirt, band}, {band}, options, .8f, state, area, patch ? &plan : nullptr, nullptr, thin);
+        INFO(result.error);
+        REQUIRE(result.ok);
+        REQUIRE(state.usss.size() == 2);
+        CHECK(state.usss.back().shapeName == "Band");
+        return state.usss.front().restDiffs;
+    };
+    const auto base = solve({});
+    const auto marked = solve({band});
+    CHECK(marked.at(62).length() > base.at(62).length()); // x = 7
+    CHECK(marked.at(58).DistanceTo(base.at(58)) < .0001f); // x = 3
+    auto* mesh = f.host.GetShapeMesh("Band");
+    REQUIRE(mesh);
+    std::vector<float> mask(mesh->nVerts);
+    mask[24] = 1;
+    REQUIRE(MaskOps::SetMask(*mesh, mask));
+    solve({band});
+    CHECK_FALSE(state.usss.back().restDiffs.count(24));
+}
+
 TEST_CASE("Squeeze accepts masked and unpainted pressure shapes together", "[OutfitProject][Squeeze]") {
     const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::Unmasked, SqueezeArea::OpenEdges, SqueezeArea::Lattice);
     const bool patch = GENERATE(false, true);
