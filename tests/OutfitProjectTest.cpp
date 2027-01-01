@@ -966,11 +966,18 @@ static void CheckPatchOptions(ProjectFixture& f, NiShape* shape, SqueezeArea are
             CHECK(state.usss.back().restDiffs != outfit);
         }
         CHECK(plan.bodyDiffs.empty());
+        // Compensated trim includes an extra transition ring. Comparing by
+        // index across different footprints would compare unrelated samples.
+        if (!compensate || !options.patchCutoff)
+            CHECK(plan.heat == heat);
+        else
+            CHECK(plan.heat.size() >= heat.size());
+        const auto beforeGap = plan.heat;
         const auto deltas = plan.deltas;
         const auto follower = state.usss.back().restDiffs;
         options.affectBody = true;
         solve(&plan);
-        CHECK(plan.heat == heat);
+        CHECK(plan.heat == beforeGap);
         CHECK(plan.deltas == deltas);
         CHECK(state.usss.back().restDiffs == follower);
         if (!compensate)
@@ -2010,6 +2017,85 @@ TEST_CASE("A single masked pressure vertex stays locked through smoothing", "[Ou
     REQUIRE(state.usss.size() == 2);
     CHECK(state.usss.front().restDiffs.count(60));
     CHECK_FALSE(state.usss.back().restDiffs.count(24));
+}
+
+TEST_CASE("A masked decoration cannot block pressure from the strap in the same shape", "[OutfitProject][Squeeze]") {
+    const bool patch = GENERATE(false, true);
+    const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::Unmasked, SqueezeArea::Lattice);
+    ProjectFixture f(.1f);
+    auto* nif = f.project.GetWorkNif();
+    auto verts = *nif->GetVertsForShape(f.skirt);
+    std::vector<Triangle> tris;
+    f.skirt->GetTriangles(tris);
+    // A disconnected knot is closer to the reference than the pressing cloth.
+    verts.insert(verts.end(), {{4, 4, .05f}, {6, 4, .05f}, {5, 6, .05f}});
+    tris.emplace_back(49, 50, 51);
+    auto* shape = nif->CreateShapeFromData("Strap", &verts, &tris, nullptr);
+    REQUIRE(shape);
+    f.host.BuildMeshes();
+    std::vector<float> mask(verts.size());
+    mask[49] = mask[50] = mask[51] = 1;
+    mask[8] = 1; // A lock on the actual pressing island must still work.
+    REQUIRE(MaskOps::SetMask(*f.host.GetShapeMesh("Strap"), mask));
+
+    MeshDeform::ContactMorphOptions options;
+    options.depth = .3f;
+    UndoStateProject state;
+    SqueezePatch plan;
+    auto solve = [&]() {
+        return f.ops.PrepareSqueeze({shape}, {shape}, options, 2.5f, state, area, patch ? &plan : nullptr, nullptr, {shape});
+    };
+    REQUIRE(solve().ok);
+    REQUIRE(state.usss.size() == 2);
+    CHECK(state.usss.front().restDiffs.count(60));
+    for (int i : {8, 49, 50, 51})
+        CHECK_FALSE(state.usss.back().restDiffs.count(i));
+    mask[24] = 1;
+    REQUIRE(MaskOps::SetMask(*f.host.GetShapeMesh("Strap"), mask));
+    REQUIRE(solve().ok);
+    CHECK_FALSE(state.usss.front().restDiffs.count(60));
+}
+
+TEST_CASE("Compensated trim fades the lift before the locked patch rim", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(.1f);
+    auto* nif = f.project.GetWorkNif();
+    auto strap = *nif->GetVertsForShape(f.skirt);
+    for (auto& p : strap)
+        p.x = 4.85f + .03f * p.x;
+    nif->SetVertsForShape(f.skirt, strap);
+    f.host.BuildMeshes();
+    MeshDeform::ContactMorphOptions options;
+    options.depthWidth = .3f;
+    options.depth = .4f;
+    options.bulge = 0;
+    options.smoothing = 0;
+    options.compensatePatch = true;
+    options.extraLift = .25f;
+    UndoStateProject state;
+    SqueezePatch plan;
+    auto solve = [&]() {
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 3.5f, state, SqueezeArea::Unmasked, &plan);
+    };
+    REQUIRE(solve().ok);
+    const auto full = plan.parents.size();
+    const float peak = plan.pressure.at(60);
+    REQUIRE(peak < -.1f);
+    options.patchCutoff = .1f;
+    REQUIRE(solve().ok);
+    CHECK(plan.parents.size() < full);
+    CHECK(plan.pressure.at(60) == peak);
+    const auto border = MeshAnalysis::NearOpenEdges(plan.positions, plan.triangles, 0, options.weldDistance);
+    float edge = 0, lift = 0;
+    for (const auto& t : plan.triangles) {
+        if (!border[t.p1] && !border[t.p2] && !border[t.p3])
+            continue;
+        for (auto i : {t.p1, t.p2, t.p3})
+            edge = std::max(edge, plan.deltas[i].length());
+    }
+    for (const auto& delta : plan.deltas)
+        lift = std::max(lift, delta.length());
+    CHECK(lift > .2f);
+    CHECK(edge < .25f * lift);
 }
 
 TEST_CASE("A thin strap can squeeze a tight fold next to a locked patch row without compensation", "[OutfitProject][Squeeze]") {

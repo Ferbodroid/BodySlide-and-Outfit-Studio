@@ -553,7 +553,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         shapeColumn->SetWidth(std::max(roles->FromDIP(100), roles->GetClientSize().x - toggleWidth - roles->FromDIP(20)));
         event.Skip();
     });
-    roles->SetToolTip(_("Press applies pressure to the reference. Move follows the reference. "
+    roles->SetToolTip(_("Press creates pressure on the body or skin patch. Move makes a shape follow the squeeze. Masked vertices stay fixed. "
                         "Use Thin straps with Press to strengthen narrow contact. Click a checkbox column header to toggle all rows."));
     for (auto* shape : shapes)
         roles->AppendItem({wxVariant(wxString::FromUTF8(shape->name.get())), wxVariant(true), wxVariant(true), wxVariant(false)});
@@ -578,9 +578,45 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     };
     wxTimer timer(&dlg);
     auto* automatic = new wxCheckBox(&dlg, wxID_ANY, _("Auto preview"));
-    auto* stats = new wxStaticText(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
+    auto* stats = new wxStaticText(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxST_NO_AUTORESIZE | wxST_ELLIPSIZE_END);
     stats->SetMinSize(wxSize(1, stats->GetCharHeight()));
+    auto* note = new wxStaticText(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxST_NO_AUTORESIZE);
+    auto fitDialog = [&]() {
+        panel->SetMinSize(wxSize(1, 1));
+        const auto size = controls->GetMinSize();
+        const auto screen = wxDisplay(&dlg).GetClientArea();
+        const int available = screen.height - layout->GetMinSize().y - dlg.FromDIP(65);
+        const int scroll = size.y > available ? wxSystemSettings::GetMetric(wxSYS_VSCROLL_X, panel) : 0;
+        panel->SetMinSize(wxSize(size.x + scroll, std::min(size.y, std::max(dlg.FromDIP(90), available))));
+        const int oldWidth = dlg.GetSize().x;
+        layout->SetSizeHints(&dlg);
+        if (dlg.IsShown()) {
+            const auto pos = dlg.GetPosition();
+            dlg.SetSize(std::min(pos.x, screen.GetRight() - std::max(oldWidth, dlg.GetSize().x)),
+                        std::min(pos.y, screen.GetBottom() - dlg.GetSize().y), std::max(oldWidth, dlg.GetSize().x), dlg.GetSize().y);
+        }
+        dlg.Layout();
+        panel->FitInside();
+    };
+    // Wrap a fresh copy at the narrowest dialog width. Static text must
+    // not resize itself between layout passes when a preview finishes.
+    wxString hint, message;
+    auto showNote = [&](const wxString& text, bool refit = true) {
+        if (message == text)
+            return;
+        message = text;
+        note->SetLabelText(text);
+        note->Wrap(roles->GetMinSize().x - 4);
+        const int previous = note->GetMinSize().y;
+        note->SetMinSize(wxSize(1, -1));
+        note->InvalidateBestSize();
+        const int height = std::max(note->GetBestSize().y, 2 * note->GetCharHeight());
+        note->SetMinSize(wxSize(1, height));
+        if (refit && height != previous && dlg.IsShown())
+            fitDialog();
+    };
     auto schedule = [&]() {
+        showNote(hint);
         if (!stats->GetLabel().empty())
             stats->SetLabel(wxEmptyString);
         if (automatic->IsChecked())
@@ -617,7 +653,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     area->SetSelection(0);
     area->SetToolTip(_("Masks apply per vertex in every mode. Unpainted shapes remain available. "
                        "Whole surface uses fully available triangles. Unmasked area also includes the free part of partially masked triangles. "
-                       "Automatic breasts uses breast bone weights to limit compression to the cups. "
+                       "Automatic breasts uses breast weights and garment contact to shape cups and straps. "
                        "Automatic cuffs finds the top of sleeves and stockings using upper arm or thigh weights. "
                        "Lattice fits a box around the pressing shapes and limits the spread of contact. "
                        "Open edges uses twice the depth falloff width around the original garment edges."));
@@ -705,7 +741,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     };
     auto* compensate = new wxCheckBox(panel, wxID_ANY, _("Compensate squeeze"));
     auto* extraLift = patchField("extraLift", compensate, _("Extra lift"), options.extraLift, -10);
-    compensate->SetToolTip(_("Lift the groove, bulge and checked followers together to clear the original body."));
+    compensate->SetToolTip(_("Lift the patch and the shapes checked under Move together to reduce clipping with the original body."));
     extraLift->SetToolTip(_("Add to the automatic lift in NIF units. Negative values reduce it. Zero uses the measured depth."));
     auto* affectBody = new wxCheckBox(panel, wxID_ANY, _("Affect original body"));
     auto* bodyGap = patchField("bodyGap", affectBody, _("Body gap"), options.bodyGap, 0);
@@ -714,7 +750,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     constexpr double defaultCutoff = .05;
     auto* trimPatch = new wxCheckBox(panel, wxID_ANY, _("Trim skin patch"));
     auto* patchCutoff = patchField("patchCutoff", trimPatch, _("Min. movement"), defaultCutoff, .01);
-    trimPatch->SetToolTip(_("Keep whole reference faces around the squeeze and bulge, with a fixed rim."));
+    trimPatch->SetToolTip(_("Keep whole faces around the squeeze and bulge. Compensation keeps extra space to fade the lift into the fixed rim."));
     patchCutoff->SetToolTip(_("Minimum movement in NIF units at full strength, before compensation. Raise to trim more. Lower to keep subtle bulges."));
     controls->Add(patchFields, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
     controls->Hide(patchFields);
@@ -736,7 +772,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     visual->Append(_("Clipping"));
     visual->SetSelection(Normal);
     visual->SetToolTip(_("In the viewport, drag right to orbit, drag middle to pan and scroll to zoom. "
-                         "Heatmap shows inward pressure in red and bulge in green. Yellow marks slider vertices in Affected vertices. "
+                         "The skin heatmap shows pressure before compensation. Red is inward and green is outward. Yellow highlights affected vertices. "
                          "Clipping marks penetration in red and skin patch clearance problems in orange."));
     auto* sensitivity = new wxSpinCtrlDouble(&dlg, wxID_ANY, wxEmptyString, wxDefaultPosition, dlg.FromDIP(wxSize(66, -1)),
                                              wxSP_ARROW_KEYS, .1, 100, 1, .1);
@@ -751,8 +787,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     display->Add(gain, 0, wxALIGN_CENTER_VERTICAL);
     layout->Add(display, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
     layout->Add(stats, 0, wxEXPAND | wxLEFT | wxRIGHT, 8);
-    auto* note = new wxStaticText(&dlg, wxID_ANY, _("Uses the current slider values and masks.\nSave the reference with the outfit to include the effect."));
-    layout->Add(note, 0, wxLEFT | wxRIGHT, 10);
+    layout->Add(note, 0, wxEXPAND | wxLEFT | wxRIGHT, 10);
 
     auto* buttons = new wxBoxSizer(wxHORIZONTAL);
     auto* preview = new wxButton(&dlg, wxID_ANY, _("Preview"));
@@ -769,17 +804,16 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
 
     // Preview changes only the viewport. Cancel leaves the slider data, masks and redo history alone.
     reset->Disable();
-    const wxString originalNote = note->GetLabel();
-    auto updateNote = [&]() {
+    auto updateHint = [&]() {
         if (!patch->IsChecked())
-            note->SetLabel(originalNote);
+            hint = _("Uses the current slider values and masks.\nSave the reference with the outfit.");
         else if (affectBody->IsChecked())
-            note->SetLabel(_("The reference recedes only where needed.\nSave the reference with the outfit to include its movement."));
+            hint = _("The reference recedes where clearance is needed.\nSave the reference with the outfit.");
         else if (!compensate->IsChecked())
-            note->SetLabel(_("The original body can show through the squeeze.\nEnable compensation or affect the original body for clearance."));
+            hint = _("The unchanged body may show through the groove.\nEnable compensation or move the original body.");
         else
-            note->SetLabel(_("The original reference stays unchanged.\nSave the accessory without the full reference."));
-        dlg.Layout();
+            hint = _("The patch and moving shapes lift together.\nSave the accessory without the reference.");
+        showNote(hint, false);
     };
     auto useCuffs = [&]() { return static_cast<SqueezeArea>(area->GetSelection()) == SqueezeArea::Cuffs; };
     auto usePasses = [&]() { return !useCuffs() && static_cast<SqueezeArea>(area->GetSelection()) != SqueezeArea::Breasts; };
@@ -957,7 +991,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         glView->Render();
     };
 
-    auto showStats = [&]() {
+    auto showStatus = [&]() {
+        showNote(prepared && !prepared->ok ? wxString::FromUTF8(prepared->error) : hint);
         if (prepared && prepared->ok && std::get<3>(last))
             stats->SetLabel(wxString::Format(_("Patch: %zu vertices, %zu triangles"), plan.positions.size(), plan.triangles.size()));
         else
@@ -969,7 +1004,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         auto next = settings();
         const bool unchanged = next == last;
         if (unchanged && (autoUpdate || !shown.empty())) {
-            showStats();
+            showStatus();
             return false;
         }
         if (!prepared || !unchanged) {
@@ -1002,9 +1037,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             options.tentDistance = static_cast<float>(gap);
             ProjectOperations ops(*project, editor);
             prepared = ops.PrepareSqueeze(covers, followers, options, static_cast<float>(smoothing), *state, mode, makePatch ? &plan : nullptr, &cage, thin);
-            updateNote();
         }
-        showStats();
+        showStatus();
         if (!prepared->ok) {
             restore();
             if (useLattice() && cage.grid.dimensions.x > 0) {
@@ -1012,14 +1046,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
                 glView->Render();
                 reset->Enable();
             }
-            const wxString error = wxString::FromUTF8(prepared->error);
-            if (autoUpdate) {
-                note->SetLabel(error);
-                note->Wrap(dlg.GetClientSize().x - 20);
-                dlg.Layout();
-            }
-            else
-                wxMessageBox(error, _("Squeeze"), wxOK | wxICON_WARNING, &dlg);
+            if (!autoUpdate)
+                wxMessageBox(message, _("Squeeze"), wxOK | wxICON_WARNING, &dlg);
         }
         return prepared->ok;
     };
@@ -1113,22 +1141,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         controls->Show(cageFields, useLattice());
         controls->Show(patchFields, patch->IsChecked());
         layout->Show(stats, patch->IsChecked());
-        updateNote();
-        panel->SetMinSize(wxSize(1, 1));
-        const auto size = controls->GetMinSize();
-        const auto screen = wxDisplay(&dlg).GetClientArea();
-        const int available = screen.height - layout->GetMinSize().y - dlg.FromDIP(65);
-        const int scroll = size.y > available ? wxSystemSettings::GetMetric(wxSYS_VSCROLL_X, panel) : 0;
-        panel->SetMinSize(wxSize(size.x + scroll, std::min(size.y, std::max(dlg.FromDIP(90), available))));
-        const int oldWidth = dlg.GetSize().x;
-        layout->SetSizeHints(&dlg);
-        if (dlg.IsShown()) {
-            const auto pos = dlg.GetPosition();
-            dlg.SetSize(std::min(pos.x, screen.GetRight() - std::max(oldWidth, dlg.GetSize().x)),
-                        std::min(pos.y, screen.GetBottom() - dlg.GetSize().y), std::max(oldWidth, dlg.GetSize().x), dlg.GetSize().y);
-        }
-        dlg.Layout();
-        panel->FitInside();
+        updateHint();
+        fitDialog();
     };
     auto modeChanged = [&](wxCommandEvent&) {
         if (!automatic->IsChecked() || showCage->IsShown() != useLattice())
@@ -1293,7 +1307,11 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     updateControls();
     dlg.CenterOnParent();
     preview->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { showPreview(false); });
-    reset->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) { restore(); });
+    reset->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+        restore();
+        stats->SetLabel(wxEmptyString);
+        showNote(hint);
+    });
     wxGUIEventLoop loop;
     create->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
         restore();

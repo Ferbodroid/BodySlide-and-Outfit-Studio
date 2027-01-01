@@ -1294,7 +1294,7 @@ static bool CropSqueezePatch(SqueezePatch& patch, const std::vector<Vector3>& bo
 // a ring of whole reference faces so even a midpoint-only groove has a rim.
 static std::vector<size_t> TrimSqueezePatch(SqueezePatch& patch, const std::vector<Triangle>& tris,
                                              const std::vector<Vector3>& motion, const std::vector<float>& freedom,
-                                             const MeshAnalysis::WeldGroups& welds, float cutoff) {
+                                             const MeshAnalysis::WeldGroups& welds, float cutoff, bool compensate) {
     std::vector<bool> seeds(patch.keep.size());
     for (size_t i = 0; i < motion.size(); ++i) {
         if ((motion[i] * freedom[i]).length2() < cutoff * cutoff)
@@ -1302,15 +1302,20 @@ static std::vector<size_t> TrimSqueezePatch(SqueezePatch& patch, const std::vect
         const auto [a, b] = patch.parents[i];
         seeds[a] = seeds[b] = true;
     }
-    for (const auto& seam : welds)
-        if (std::any_of(seam.begin(), seam.end(), [&](int i) { return seeds[i]; }))
-            for (int i : seam)
-                seeds[i] = true;
-
+    // Lift can extend past the groove. Leave a second ring for it to
+    // taper to the fixed border, including across split UV seams.
     std::vector<bool> keep(seeds.size());
-    for (const auto& t : tris)
-        if (patch.keep[t.p1] && patch.keep[t.p2] && patch.keep[t.p3] && (seeds[t.p1] || seeds[t.p2] || seeds[t.p3]))
-            keep[t.p1] = keep[t.p2] = keep[t.p3] = true;
+    for (int ring = 0; ring < (compensate ? 2 : 1); ++ring) {
+        if (ring)
+            seeds = keep;
+        for (const auto& seam : welds)
+            if (std::any_of(seam.begin(), seam.end(), [&](int i) { return seeds[i]; }))
+                for (int i : seam)
+                    seeds[i] = true;
+        for (const auto& t : tris)
+            if (patch.keep[t.p1] && patch.keep[t.p2] && patch.keep[t.p3] && (seeds[t.p1] || seeds[t.p2] || seeds[t.p3]))
+                keep[t.p1] = keep[t.p2] = keep[t.p3] = true;
+    }
 
     // Each of the four children references all three original corners
     // through its parents. Delete the entire family or keep all four.
@@ -1340,18 +1345,24 @@ static std::vector<size_t> TrimSqueezePatch(SqueezePatch& patch, const std::vect
 // inward step is too large for the available edge length.
 static void EaseSqueezeRim(const std::vector<Vector3>& points, const std::vector<Triangle>& faces,
                            const MeshAnalysis::WeldGroups& welds, const std::vector<bool>& border,
-                           const std::vector<Vector3>& motion, float gap, std::vector<float>& freedom) {
+                           const std::vector<Vector3>& motion, float gap, bool taperLift, std::vector<float>& freedom) {
     std::vector<float> fade(points.size(), 1.f);
     for (size_t i = 0; i < points.size(); ++i)
         if (border[i])
             fade[i] = 0;
-    for (int pass = 0; pass < 2; ++pass) {
+    // Two reference rings give four subdivided steps. Fade the combined
+    // motion so that both the groove and its lift meet the body smoothly.
+    const int steps = taperLift ? 4 : 2;
+    for (int pass = 0; pass < steps; ++pass) {
         auto next = fade;
         auto edge = [&](int a, int b) {
             if (fade[a] == fade[b])
                 return;
-            const float step = gap + std::max(motion[a].length(), motion[b].length());
-            const float change = points[a].DistanceTo(points[b]) / (2 * step);
+            float change = 1.f / steps;
+            if (!taperLift) {
+                const float step = gap + std::max(motion[a].length(), motion[b].length());
+                change = points[a].DistanceTo(points[b]) / (2 * step);
+            }
             next[a] = std::min(next[a], fade[b] + change);
             next[b] = std::min(next[b], fade[a] + change);
         };
@@ -1369,8 +1380,10 @@ static void EaseSqueezeRim(const std::vector<Vector3>& points, const std::vector
         }
         fade.swap(next);
     }
-    for (size_t i = 0; i < freedom.size(); ++i)
-        freedom[i] *= fade[i];
+    for (size_t i = 0; i < freedom.size(); ++i) {
+        const float t = fade[i];
+        freedom[i] *= taperLift ? t * t * (3 - 2 * t) : t;
+    }
 }
 
 // The body has no midpoint vertices. An inward curve between two samples
@@ -1469,17 +1482,37 @@ struct SqueezeFace {
 };
 
 // A bulge inherits its pressing edge's weight, even beyond contact distance.
-// Sample the intact shape too, so a hole cut by a lock stays locked through smoothing.
+// Sample the intact pressing islands so a lock within a strap survives
+// smoothing. A separate masked decoration must not mask the skin below it.
 static std::vector<float> SqueezeFreedom(const std::vector<SqueezeSource>& sources, const std::vector<Vector3>& points,
                                         const std::vector<SqueezeFace>& faces, const std::vector<MeshDeform::ContactOrigin>& origins,
-                                        float reach) {
+                                        float reach, float weldDistance) {
     std::vector<float> freedom(points.size(), 1.f), transferred;
     std::vector<bool> matched;
     for (size_t j = 0; j < sources.size(); ++j) {
         const auto& source = sources[j];
         if (source.weights.empty())
             continue;
-        MaskTransfer::CopyMask(source.vertices, source.triangles, source.weights, points, reach, transferred, matched);
+        // With whole pieces masked, contact filtering already did all the work.
+        const auto& weights = source.weights;
+        if (std::all_of(source.triangles.begin(), source.triangles.end(), [&](const Triangle& t) {
+                const float w = weights[t.p1];
+                return (w == 0 || w == 1) && weights[t.p2] == w && weights[t.p3] == w;
+            }))
+            continue;
+        int count = 0;
+        const auto parts = MeshAnalysis::ConnectedParts(source.vertices, source.triangles, weldDistance, nullptr, &count);
+        std::vector<bool> pressing(count);
+        for (const auto& face : faces)
+            if (face.shape == j)
+                pressing[parts[source.triangles[face.triangle].p1]] = true;
+        std::vector<Triangle> surface;
+        for (const auto& t : source.triangles)
+            if (pressing[parts[t.p1]])
+                surface.push_back(t);
+        if (surface.empty())
+            continue;
+        MaskTransfer::CopyMask(source.vertices, surface, source.weights, points, reach, transferred, matched);
         for (size_t i = 0; i < origins.size(); ++i) {
             const auto& origin = origins[i];
             if (origin.face < 0 || faces[origin.face].shape != j)
@@ -1805,6 +1838,13 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     if (!result.ok && (!skinPatch || std::none_of(skinPatch->keep.begin(), skinPatch->keep.end(), [](bool seed) { return seed; })))
         return result;
 
+    const bool compensate = skinPatch && options.compensatePatch;
+    MeshDeform::UntangleOptions repair;
+    repair.weldDistance = options.weldDistance;
+    // A lifted fold can span several fine rings. Expand only while
+    // inverted triangles remain, keeping the rim and masks locked.
+    if (compensate)
+        repair.maxRings = 16;
     const bool thinPatch = skinPatch && std::any_of(thinFaces.begin(), thinFaces.end(), [](bool strap) { return strap; });
     UndoStateProject edit;
     auto addShape = [&](NiShape* shape, const std::vector<Vector3>& verts, const std::vector<Triangle>& tris, std::vector<Vector3>& deltas) {
@@ -1822,13 +1862,11 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             }
         }
         auto flips = MeshAnalysis::CountFlippedTriangles(verts, moved, tris);
-        if (flips && thinPatch && options.compensatePatch) {
+        if (flips && compensate) {
             // A steep lift can fold a follower. Keep stationary vertices locked.
             std::vector<float> movable(verts.size());
             for (const auto& entry : change.restDiffs)
                 movable[entry.first] = 1;
-            MeshDeform::UntangleOptions repair;
-            repair.weldDistance = options.weldDistance;
             MeshDeform::UntangleFlips(verts, moved, tris, &movable, repair);
             for (auto& [i, delta] : change.restDiffs) {
                 const auto before = verts[i] + delta;
@@ -1849,7 +1887,6 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
 
     const bool isCuff = area == SqueezeArea::Cuffs;
     const bool adjust = options.upperBulge != 1 || (!isCuff && options.lowerBulge != 1);
-    const bool compensate = skinPatch && options.compensatePatch;
     const bool affectBody = skinPatch && options.affectBody;
     if ((affectBody && (!std::isfinite(options.bodyGap) || options.bodyGap < 0)) ||
         (compensate && !std::isfinite(options.extraLift)))
@@ -1889,7 +1926,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     const auto& surface = skinPatch ? fine : bodyVerts;
     const auto& faces = skinPatch ? skinPatch->triangles : bodyTris;
     if (!isCuff && masked)
-        pressureWeights = SqueezeFreedom(sources, surface, originals, origins, std::max(options.contactDistance, options.tentDistance));
+        pressureWeights = SqueezeFreedom(sources, surface, originals, origins, std::max(options.contactDistance, options.tentDistance), options.weldDistance);
     for (size_t i = 0; i < pressureWeights.size(); ++i)
         if (!pressureWeights[i]) {
             sourceDeltas[i] = {};
@@ -1906,9 +1943,9 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             return OpResult::Fail("Invalid bulge multiplier.");
         bulge = SqueezeBulges(surface, normals, sourceDeltas, coverVerts, coverTris, up, options);
     }
-    // A narrow strap can cross a tight fold whose two sides have opposing
+    // A garment can cross a tight fold whose two sides have opposing
     // normals. Transfer lift and clearance along the smoothed contact direction.
-    const bool smooth = (area == SqueezeArea::Breasts || thinPatch) && (compensate || affectBody);
+    const bool smooth = (compensate && !isCuff) || (affectBody && (area == SqueezeArea::Breasts || thinPatch));
     auto smoothNormals = smooth ? normals : std::vector<Vector3>{};
     const MeshDeform::ContactSampler sampler(surface, faces, radius);
     auto motion = sampler.Sample(sourceDeltas, surface, bulge, smooth ? &smoothNormals : nullptr);
@@ -1929,7 +1966,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     else {
         auto& patch = *skinPatch;
         if (options.patchCutoff > 0) {
-            removed = TrimSqueezePatch(patch, bodyTris, motion, freedom, bodyWelds, options.patchCutoff);
+            removed = TrimSqueezePatch(patch, bodyTris, motion, freedom, bodyWelds, options.patchCutoff, compensate);
             if (faces.empty())
                 return OpResult::Fail("No skin patch reaches the movement threshold. Lower it or disable Trim skin patch.");
             if (!removed.empty()) {
@@ -1938,8 +1975,8 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
                 lockRim(patch);
             }
         }
-        if (affectBody && !compensate && thinPatch)
-            EaseSqueezeRim(surface, faces, patchWelds, border, motion, SqueezePatchInset + options.bodyGap, freedom);
+        if ((compensate && !removed.empty()) || (affectBody && !compensate && thinPatch))
+            EaseSqueezeRim(surface, faces, patchWelds, border, motion, SqueezePatchInset + options.bodyGap, compensate, freedom);
         for (size_t i = 0; i < origins.size(); ++i) {
             if (!freedom[i] || origins[i].sample != static_cast<int>(i) || sourceDeltas[i].IsZero())
                 continue;
@@ -1978,8 +2015,6 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
         }
         // A groove can fold small triangles at a locked rim even without
         // compensation. Transfer just the local repair along with any lift.
-        MeshDeform::UntangleOptions repair;
-        repair.weldDistance = options.weldDistance;
         const auto fixedPatch = MeshDeform::UntangleFlips(patch.positions, active, faces, &response, repair);
         if (fixedPatch.flippedAfter)
             return OpResult::Fail("Squeeze flips subdivided skin triangles. Reduce depth or bulge, or increase the smoothing radius.");
