@@ -1193,20 +1193,16 @@ std::vector<Vector3> PatchLift(const std::vector<Vector3>& body,
     }
     std::vector<int> queue;
     std::vector<char> queued(count);
-    for (int seed : seeds) {
-        if (distance[seed] == 0)
-            continue;
-        distance[seed] = 0;
-        queue.clear();
-        queue.push_back(seed);
+    auto propagate = [&](float reach, float peak) {
         for (size_t head = 0; head < queue.size(); ++head) {
             const int i = queue[head];
             queued[i] = false;
             const float d = distance[i];
-            height[i] = std::max(height[i], depth[seed] * SmoothStep((width + fade - d) / fade));
+            if (peak > 0)
+                height[i] = std::max(height[i], peak * SmoothStep((reach - d) / fade));
             for (const auto& [j, length] : edges[i]) {
                 const float next = d + length;
-                if (next >= width + fade || next >= distance[j])
+                if (next >= reach || next >= distance[j])
                     continue;
                 distance[j] = next;
                 if (!queued[j]) {
@@ -1215,29 +1211,34 @@ std::vector<Vector3> PatchLift(const std::vector<Vector3>& body,
                 }
             }
         }
+        queue.clear();
+    };
+    for (int seed : seeds) {
+        if (distance[seed] == 0)
+            continue;
+        distance[seed] = 0;
+        queue.push_back(seed);
+        propagate(width + fade, depth[seed]);
     }
-    // Ease into locked boundaries (e.g. the armpit) without spreading to
-    // another region. The measured minimum below still protects the groove.
-    std::vector<float> blend(count);
-    for (int i : active)
-        blend[i] = 1;
-    auto next = blend;
-    for (int pass = 0; pass < 2; ++pass) {
-        for (int i : active) {
-            const auto& neighbors = topology.neighbors[i];
-            if (neighbors.empty())
-                continue;
-            float sum = 0;
-            for (int j : neighbors)
-                sum += blend[j];
-            next[i] = .5f * (blend[i] + sum / static_cast<float>(neighbors.size()));
+
+    // Fade to fixed edges and masks over a surface distance. Counting
+    // neighbor rings makes the transition shorter on subdivided skin.
+    for (int i : active) {
+        distance[i] = fade;
+        for (int j : topology.neighbors[i])
+            if (support[j] <= 0)
+                distance[i] = std::min(distance[i], body[i].DistanceTo(body[j]));
+        if (distance[i] < fade) {
+            queue.push_back(i);
+            queued[i] = true;
         }
-        AverageWelds(topology, active, next);
-        blend.swap(next);
     }
+    propagate(fade, 0);
+
+    // Even at the rim, cover the actual dent and its clearance.
     std::vector<Vector3> lift(count);
     for (int i : active)
-        lift[i] = normals[i] * std::max(depth[i], height[i] * support[i] * blend[i]);
+        lift[i] = normals[i] * std::max(depth[i], height[i] * support[i] * SmoothStep(distance[i] / fade));
     return lift;
 }
 

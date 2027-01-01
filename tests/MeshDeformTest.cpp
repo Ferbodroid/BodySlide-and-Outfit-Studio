@@ -59,6 +59,40 @@ void MakeSphere(float radius, int rings, int segments, std::vector<Vector3>& ver
 }
 } // namespace
 
+TEST_CASE("Squeeze compensation fades over the same surface distance after subdivision", "[MeshDeform][Squeeze]") {
+    for (int n : {8, 16, 32}) {
+        CAPTURE(n);
+        std::vector<Vector3> body;
+        std::vector<Triangle> tris;
+        MakeGrid(n, 4.f / n, body, tris);
+        std::vector<float> support(body.size(), 1.f);
+        for (int row = 0; row <= n; ++row) {
+            support[row * (n + 1)] = 0;
+            support[row * (n + 1) + n] = 0;
+        }
+        const int start = (n / 2) * (n + 1);
+        std::vector<Vector3> normals(body.size(), Vector3(0, 0, 1)), motion(body.size());
+        motion[start + n / 2].z = -.4f;
+        auto lift = [&] { return MeshDeform::PatchLift(body, tris, normals, motion, support, 4.f, 2.f, .02f, {}); };
+        const auto result = lift();
+        REQUIRE(result.size() == body.size());
+        // Sample both sides at equal physical intervals, independent of edge count.
+        for (int i = 0; i <= 4; ++i) {
+            const float t = i / 4.f;
+            const float expected = .42f * t * t * (3 - 2 * t);
+            CHECK(result[start + i * n / 8].z == Catch::Approx(expected).margin(1e-5));
+            CHECK(result[start + n - i * n / 8].z == Catch::Approx(expected).margin(1e-5));
+        }
+
+        // A dent beside the fixed rim still needs its own clearance.
+        motion[start + 1].z = -.2f;
+        const auto nearRim = lift();
+        REQUIRE(nearRim.size() == body.size());
+        CHECK(nearRim[start + 1].z == Catch::Approx(.22f));
+        CHECK(nearRim[start].IsZero());
+    }
+}
+
 TEST_CASE("A nearby panel cannot reverse a thin strap during Squeeze smoothing", "[MeshDeform][Squeeze]") {
     std::vector<Vector3> body;
     std::vector<Triangle> tris;

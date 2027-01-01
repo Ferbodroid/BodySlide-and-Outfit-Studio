@@ -1997,10 +1997,14 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             for (auto& normal : normals)
                 normal.Normalize();
         }
-        if (compensate)
-            lift = MeshDeform::PatchLift(surface, faces, normals, motion, response,
-                                         options.depthWidth + options.bulgeWidth + radius, std::max(radius, 2 * options.bulgeWidth),
+        if (compensate) {
+            // Keep the groove and bulge together. Use half the smoothing
+            // radius for the transition without extending the lift's reach.
+            const float width = options.depthWidth + options.bulgeWidth + .5f * radius;
+            const float fade = std::max(radius, 2 * options.bulgeWidth) + .5f * radius;
+            lift = MeshDeform::PatchLift(surface, faces, normals, motion, response, width, fade,
                                          2 * SqueezePatchInset + options.extraLift, patchWelds);
+        }
 
         auto active = patch.positions;
         for (size_t i = 0; i < surface.size(); ++i) {
