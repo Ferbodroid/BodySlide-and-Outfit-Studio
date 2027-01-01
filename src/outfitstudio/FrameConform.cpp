@@ -26,7 +26,7 @@ See the included LICENSE file
 #include <type_traits>
 #include <wx/choice.h>
 #include <wx/checkbox.h>
-#include <wx/checklst.h>
+#include <wx/dataview.h>
 #include <wx/spinctrl.h>
 #include <wx/textctrl.h>
 #include <wx/timer.h>
@@ -270,13 +270,10 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     CloseBrushSettings();
     NiShape* body = project->GetBaseShape();
     std::vector<NiShape*> shapes;
-    wxArrayString names;
     for (auto* item : selectedItems) {
         NiShape* shape = item ? item->GetShape() : nullptr;
-        if (shape && shape != body) {
+        if (shape && shape != body)
             shapes.push_back(shape);
-            names.Add(wxString::FromUTF8(shape->name.get()));
-        }
     }
     if (!body || shapes.empty()) {
         wxMessageBox(_("Set the body as the reference and select the outfit shapes to squeeze it."), _("Squeeze"), wxOK | wxICON_INFORMATION, this);
@@ -290,27 +287,25 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     wxDialog dlg(this, wxID_ANY, _("Squeeze"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
     auto* layout = new wxBoxSizer(wxVERTICAL);
     layout->Add(new wxStaticText(&dlg, wxID_ANY, wxString::Format(_("Reference: %s"), wxString::FromUTF8(body->name.get()))), 0, wxALL, 10);
-    auto* lists = new wxFlexGridSizer(3, 5, 10);
-    lists->AddGrowableCol(0);
-    lists->AddGrowableCol(1);
-    lists->AddGrowableCol(2);
-    lists->AddGrowableRow(1);
-    lists->Add(new wxStaticText(&dlg, wxID_ANY, _("Press into reference")));
-    lists->Add(new wxStaticText(&dlg, wxID_ANY, _("Move with reference")));
-    lists->Add(new wxStaticText(&dlg, wxID_ANY, _("Thin straps")));
-    auto makeList = [&](bool checked) {
-        auto* list = new wxCheckListBox(&dlg, wxID_ANY, wxDefaultPosition, dlg.FromDIP(wxSize(175, 100)), names);
-        for (unsigned i = 0; i < list->GetCount(); i++)
-            list->Check(i, checked);
-        lists->Add(list, 1, wxEXPAND);
-        return list;
-    };
-    auto* press = makeList(true);
-    auto* follow = makeList(true);
-    auto* straps = makeList(false);
-    straps->SetToolTip(_("Strengthen narrow contact on checked pressing shapes. Mask areas that should not press. "
-                         "Move with reference still controls which shapes move."));
-    layout->Add(lists, 1, wxEXPAND | wxLEFT | wxRIGHT, 10);
+    // Keep the three choices aligned with their shape, even when scrolling.
+    enum { PressColumn = 1, MoveColumn, ThinColumn };
+    auto* roles = new wxDataViewListCtrl(&dlg, wxID_ANY, wxDefaultPosition, dlg.FromDIP(wxSize(360, 122)));
+    auto* shapeColumn = roles->AppendTextColumn(_("Shape"), wxDATAVIEW_CELL_INERT, dlg.FromDIP(150));
+    int toggleWidth = 0;
+    for (const auto& label : {_("Press"), _("Move"), _("Thin straps")}) {
+        const int width = roles->GetTextExtent(label).x + dlg.FromDIP(22);
+        roles->AppendToggleColumn(label, wxDATAVIEW_CELL_ACTIVATABLE, width, wxALIGN_CENTER, 0);
+        toggleWidth += width;
+    }
+    roles->Bind(wxEVT_SIZE, [roles, shapeColumn, toggleWidth](wxSizeEvent& event) {
+        shapeColumn->SetWidth(std::max(roles->FromDIP(100), roles->GetClientSize().x - toggleWidth - roles->FromDIP(20)));
+        event.Skip();
+    });
+    roles->SetToolTip(_("Press applies pressure to the reference. Move follows the reference. "
+                        "Use Thin straps with Press to strengthen narrow contact. Masks limit the affected area."));
+    for (auto* shape : shapes)
+        roles->AppendItem({wxVariant(wxString::FromUTF8(shape->name.get())), wxVariant(true), wxVariant(true), wxVariant(false)});
+    layout->Add(roles, 1, wxEXPAND | wxLEFT | wxRIGHT, 10);
 
     MeshDeform::ContactMorphOptions options;
     auto* fields = new wxFlexGridSizer(2, 5, 10);
@@ -473,12 +468,12 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto settings = [&]() {
         std::vector<NiShape*> covers, followers, thin;
         for (unsigned i = 0; i < shapes.size(); i++) {
-            if (press->IsChecked(i)) {
+            if (roles->GetToggleValue(i, PressColumn)) {
                 covers.push_back(shapes[i]);
-                if (straps->IsChecked(i))
+                if (roles->GetToggleValue(i, ThinColumn))
                     thin.push_back(shapes[i]);
             }
-            if (follow->IsChecked(i))
+            if (roles->GetToggleValue(i, MoveColumn))
                 followers.push_back(shapes[i]);
         }
         std::array<float, 11> placement{};
@@ -701,9 +696,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         spin->Bind(wxEVT_SPINCTRLDOUBLE, changed);
     }
     mirrorX->Bind(wxEVT_CHECKBOX, changed);
-    press->Bind(wxEVT_CHECKLISTBOX, changed);
-    follow->Bind(wxEVT_CHECKLISTBOX, changed);
-    straps->Bind(wxEVT_CHECKLISTBOX, changed);
+    roles->Bind(wxEVT_DATAVIEW_ITEM_VALUE_CHANGED, changed);
     area->Bind(wxEVT_CHOICE, [&](wxCommandEvent& event) {
         lower->Enable(!useCuffs());
         if (showCage->IsShown() != useLattice()) {
