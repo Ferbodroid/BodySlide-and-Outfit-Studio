@@ -4,6 +4,7 @@ See the included LICENSE file
 */
 
 #include "ProjectOperations.h"
+#include "NifUtil.hpp"
 #include "components/ClippingFixer.h"
 #include "components/MaskOps.h"
 #include "components/MaskTransfer.h"
@@ -1289,6 +1290,51 @@ static bool CropSqueezePatch(SqueezePatch& patch, const std::vector<Vector3>& bo
     return BuildPatchSurface(patch, tris, triangleLimit);
 }
 
+// Threshold the solved, masked movement before lift or body clearance. Keep
+// a ring of whole reference faces so even a midpoint-only groove has a rim.
+static std::vector<size_t> TrimSqueezePatch(SqueezePatch& patch, const std::vector<Triangle>& tris,
+                                             const std::vector<Vector3>& motion, const std::vector<float>& freedom,
+                                             const MeshAnalysis::WeldGroups& welds, float cutoff) {
+    std::vector<bool> seeds(patch.keep.size());
+    for (size_t i = 0; i < motion.size(); ++i) {
+        if ((motion[i] * freedom[i]).length2() < cutoff * cutoff)
+            continue;
+        const auto [a, b] = patch.parents[i];
+        seeds[a] = seeds[b] = true;
+    }
+    for (const auto& seam : welds)
+        if (std::any_of(seam.begin(), seam.end(), [&](int i) { return seeds[i]; }))
+            for (int i : seam)
+                seeds[i] = true;
+
+    std::vector<bool> keep(seeds.size());
+    for (const auto& t : tris)
+        if (patch.keep[t.p1] && patch.keep[t.p2] && patch.keep[t.p3] && (seeds[t.p1] || seeds[t.p2] || seeds[t.p3]))
+            keep[t.p1] = keep[t.p2] = keep[t.p3] = true;
+
+    // Each of the four children references all three original corners
+    // through its parents. Delete the entire family or keep all four.
+    auto retained = [&](uint16_t i) {
+        const auto [a, b] = patch.parents[i];
+        return keep[a] && keep[b];
+    };
+    auto& faces = patch.triangles;
+    faces.erase(std::remove_if(faces.begin(), faces.end(), [&](const Triangle& t) {
+        return !retained(t.p1) || !retained(t.p2) || !retained(t.p3);
+    }), faces.end());
+    patch.keep.swap(keep);
+
+    // An edge can lose both its faces even when both endpoints survive.
+    std::vector<bool> used(motion.size());
+    for (const auto& t : faces)
+        used[t.p1] = used[t.p2] = used[t.p3] = true;
+    std::vector<size_t> removed;
+    for (size_t i = 0; i < used.size(); ++i)
+        if (!used[i])
+            removed.push_back(i);
+    return removed;
+}
+
 // The body has no midpoint vertices. An inward curve between two samples
 // must clear the whole coarse edge, including when one end is stationary.
 static OpResult RecessSqueezeBody(SqueezePatch& patch, const std::vector<Vector3>& body, const std::vector<Triangle>& tris,
@@ -1750,8 +1796,16 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     if ((affectBody && (!std::isfinite(options.bodyGap) || options.bodyGap < 0)) ||
         (compensate && !std::isfinite(options.extraLift)))
         return OpResult::Fail("Invalid skin patch offset.");
+    if (skinPatch && (!std::isfinite(options.patchCutoff) || options.patchCutoff < 0))
+        return OpResult::Fail("Invalid skin patch movement threshold.");
     std::vector<Vector3> fine;
     std::vector<float> freedom;
+    auto lockRim = [&](const SqueezePatch& patch) {
+        const auto border = MeshAnalysis::NearOpenEdges(fine, patch.triangles, 0, patchWelds);
+        for (size_t i = 0; i < fine.size(); ++i)
+            if (border[i])
+                freedom[i] = 0;
+    };
     if (skinPatch) {
         auto& patch = *skinPatch;
         if (!CropSqueezePatch(patch, bodyVerts, bodyTris, sourceDeltas, limb, influence, bodyWeights, radius, bodyWelds, project.GetWorkNif()->GetTriangleLimit()))
@@ -1767,10 +1821,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             freedom.push_back(bodyWeights.empty() ? 1.f : (bodyWeights[a] + bodyWeights[b]) * .5f);
         }
         patchWelds = MeshAnalysis::CoincidentGroups(fine, options.weldDistance);
-        const auto border = MeshAnalysis::NearOpenEdges(fine, patch.triangles, 0, patchWelds);
-        for (size_t i = 0; i < fine.size(); ++i)
-            if (border[i])
-                freedom[i] = 0;
+        lockRim(patch);
         const MeshDeform::ContactSurface surface{fine, patch.triangles, patch.parents, normalSign};
         result = pressure(&surface, freedom);
         if (!result.ok)
@@ -1786,14 +1837,6 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             if (skinPatch)
                 freedom[i] = 0;
         }
-    if (skinPatch) {
-        for (size_t i = 0; i < origins.size(); ++i) {
-            if (!freedom[i] || origins[i].sample != static_cast<int>(i) || sourceDeltas[i].IsZero())
-                continue;
-            const auto& face = originals[origins[i].face];
-            skinPatch->pressingFaces[face.shape][face.triangle] = true;
-        }
-    }
     const auto& mask = skinPatch ? freedom : bodyWeights;
     std::vector<Vector3> normals;
     if (skinPatch || adjust)
@@ -1813,6 +1856,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     for (size_t i = 0; i < influence.size(); ++i)
         motion[i] *= influence[i];
 
+    std::vector<size_t> removed;
     std::vector<Vector3> lift;
     if (!skinPatch) {
         result = addShape(body, bodyVerts, bodyTris, motion);
@@ -1823,6 +1867,22 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     }
     else {
         auto& patch = *skinPatch;
+        if (options.patchCutoff > 0) {
+            removed = TrimSqueezePatch(patch, bodyTris, motion, freedom, bodyWelds, options.patchCutoff);
+            if (faces.empty())
+                return OpResult::Fail("No skin patch reaches the movement threshold. Lower it or disable Trim skin patch.");
+            if (!removed.empty()) {
+                for (size_t i : removed)
+                    freedom[i] = 0;
+                lockRim(patch);
+            }
+        }
+        for (size_t i = 0; i < origins.size(); ++i) {
+            if (!freedom[i] || origins[i].sample != static_cast<int>(i) || sourceDeltas[i].IsZero())
+                continue;
+            const auto& face = originals[origins[i].face];
+            patch.pressingFaces[face.shape][face.triangle] = true;
+        }
         patch.pressure.resize(bodyVerts.size());
         patch.heat.resize(surface.size());
         std::vector<float> response(surface.size());
@@ -1980,6 +2040,16 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
             return result;
     }
 
+    // The contact sampler and follower fields share the original indices.
+    // Compact only the final preview/slider data once all followers are done.
+    if (!removed.empty()) {
+        auto& patch = *skinPatch;
+        ApplyMapToTriangles(patch.triangles, GenerateIndexCollapseMap(removed, patch.parents.size()));
+        EraseVectorIndices(patch.parents, removed);
+        EraseVectorIndices(patch.positions, removed);
+        EraseVectorIndices(patch.deltas, removed);
+        EraseVectorIndices(patch.heat, removed);
+    }
     state = std::move(edit);
     return {};
 }

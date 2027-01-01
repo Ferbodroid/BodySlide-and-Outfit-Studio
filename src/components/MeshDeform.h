@@ -56,6 +56,7 @@ struct ContactMorphOptions {
 	float bodyGap = 0.05f;        // Inward distance from the patch at full strength
 	float upperBulge = 1.0f;     // Multipliers for outward motion above and below the garment
 	float lowerBulge = 1.0f;
+	float patchCutoff = 0.0f;     // Minimum pre-lift movement in NIF units to seed a patch (zero keeps the full footprint)
 };
 
 struct ContactMorph {

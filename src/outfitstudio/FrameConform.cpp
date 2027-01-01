@@ -703,6 +703,11 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     auto* bodyGap = patchField("bodyGap", affectBody, _("Body gap"), options.bodyGap, 0);
     affectBody->SetToolTip(_("Move the original body inward only where it would poke through the patch or leave too little gap."));
     bodyGap->SetToolTip(_("Inward gap in NIF units at full strength. The body recedes further where its triangles span a crease."));
+    constexpr double defaultCutoff = .05;
+    auto* trimPatch = new wxCheckBox(panel, wxID_ANY, _("Trim skin patch"));
+    auto* patchCutoff = patchField("patchCutoff", trimPatch, _("Min. movement"), defaultCutoff, .01);
+    trimPatch->SetToolTip(_("Keep whole reference faces around the squeeze and bulge, with a fixed rim."));
+    patchCutoff->SetToolTip(_("Minimum movement in NIF units at full strength, before compensation. Raise to trim more. Lower to keep subtle bulges."));
     controls->Add(patchFields, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
     controls->Hide(patchFields);
     auto* strengthRow = new wxBoxSizer(wxHORIZONTAL);
@@ -793,6 +798,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
                                patch->IsChecked() && compensate->IsChecked(), patch->IsChecked() && affectBody->IsChecked(),
                                patch->IsChecked() && compensate->IsChecked() ? extraLift->GetValue() : 0.0,
                                patch->IsChecked() && affectBody->IsChecked() ? bodyGap->GetValue() : 0.0,
+                               patch->IsChecked() && trimPatch->IsChecked() ? patchCutoff->GetValue() : 0.0,
                                upper->GetValue(), useCuffs() ? 100.0 : lower->GetValue(), std::move(thin), usePasses() ? static_cast<int>(passes->GetValue()) : 0);
     };
     auto last = settings();
@@ -961,7 +967,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         if (!prepared || !unchanged) {
             last = std::move(next);
             const auto& [covers, followers, mode, makePatch, d, w, b, bw, dist, gap, smoothing, placement, mirrored,
-                         liftPatch, moveBody, lift, gapUnderPatch, upperPercent, lowerPercent, thin, iterations] = last;
+                         liftPatch, moveBody, lift, gapUnderPatch, cutoff, upperPercent, lowerPercent, thin, iterations] = last;
             if (mode == SqueezeArea::Lattice) {
                 cage.mirrorX = mirrored;
                 cage.expansion = placement[0];
@@ -976,6 +982,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
             options.affectBody = moveBody;
             options.extraLift = static_cast<float>(lift);
             options.bodyGap = static_cast<float>(gapUnderPatch);
+            options.patchCutoff = static_cast<float>(cutoff);
             options.smoothing = iterations;
             options.depth = static_cast<float>(d);
             options.depthWidth = static_cast<float>(w);
@@ -1090,6 +1097,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         passes->Enable(usePasses());
         extraLift->Enable(compensate->IsChecked());
         bodyGap->Enable(affectBody->IsChecked());
+        patchCutoff->Enable(trimPatch->IsChecked());
         const bool showBody = patch->IsChecked() && affectBody->IsChecked();
         previewBody->Enable(showBody);
         if (!showBody)
@@ -1123,6 +1131,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     area->Bind(wxEVT_CHOICE, modeChanged);
     compensate->Bind(wxEVT_CHECKBOX, modeChanged);
     affectBody->Bind(wxEVT_CHECKBOX, modeChanged);
+    trimPatch->Bind(wxEVT_CHECKBOX, modeChanged);
     patch->Bind(wxEVT_CHECKBOX, modeChanged);
     showCage->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
         if (reset->IsEnabled()) {
@@ -1187,7 +1196,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     // Share one format for the last settings and portable presets. Shape
     // roles and masks belong to this project, preview switches to this session.
     const std::map<std::string, wxCheckBox*> flags{{"patch", patch}, {"compensate", compensate}, {"affectBody", affectBody},
-                                                  {"mirrorX", mirrorX}, {"showCage", showCage}};
+                                                  {"trimPatch", trimPatch}, {"mirrorX", mirrorX}, {"showCage", showCage}};
     auto encode = [&]() {
         nlohmann::json data{{"squeeze", 1}, {"area", area->GetSelection()}, {"gain", sensitivity->GetValue()}};
         for (const auto& [key, spin] : spins)
@@ -1197,10 +1206,15 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         return data.dump();
     };
     auto decode = [&](const std::string& text) {
-        const auto data = nlohmann::json::parse(text, nullptr, false);
+        auto data = nlohmann::json::parse(text, nullptr, false);
         if (!data.is_object() || !data.contains("squeeze") || data.at("squeeze") != 1 || !data.contains("area")
             || !data.at("area").is_number_unsigned() || data.at("area") >= area->GetCount())
             return false;
+        // Older presets predate trimming and keep their full patch.
+        if (!data.contains("trimPatch") && !data.contains("patchCutoff")) {
+            data["trimPatch"] = false;
+            data["patchCutoff"] = defaultCutoff;
+        }
         auto valid = [&](const std::string& key, wxSpinCtrlDouble* spin) {
             if (!data.contains(key) || !data.at(key).is_number())
                 return false;

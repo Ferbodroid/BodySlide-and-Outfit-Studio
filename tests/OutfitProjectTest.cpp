@@ -951,6 +951,7 @@ static void CheckPatchOptions(ProjectFixture& f, NiShape* shape, SqueezeArea are
     };
     solve(nullptr);
     const auto ordinary = state.usss;
+    options.patchCutoff = GENERATE(0.f, .05f);
     solve(&plan);
     const auto heat = plan.heat;
     REQUIRE(*std::min_element(heat.begin(), heat.end()) < 0);
@@ -1245,6 +1246,66 @@ TEST_CASE("A concave crop keeps the reference winding for pressure and body clea
     }
 }
 
+TEST_CASE("Patch trimming follows masked movement and preserves a stationary seam", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(.1f);
+    auto* body = f.host.GetShapeMesh("Body");
+    REQUIRE(body);
+    std::vector<float> mask(body->nVerts);
+    for (int i = 0; i < body->nVerts; ++i)
+        if (i % 11 < 5)
+            mask[i] = .98f;
+    mask[62] = 1; // Locked inside the strong region.
+    REQUIRE(MaskOps::SetMask(*body, mask));
+
+    MeshDeform::ContactMorphOptions options;
+    options.depth = .4f;
+    options.bulge = 0;
+    options.affectBody = true;
+    SqueezePatch plan;
+    UndoStateProject state;
+    auto solve = [&]() {
+        return f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 1.f, state, SqueezeArea::Surface, &plan);
+    };
+    REQUIRE(solve().ok);
+    const auto full = plan.parents.size();
+    REQUIRE(plan.keep.at(56));
+    const float peak = plan.pressure.at(61);
+    REQUIRE(peak < -.05f);
+    options.patchCutoff = .05f;
+    REQUIRE(solve().ok);
+    CHECK(plan.parents.size() < full);
+    CHECK_FALSE(plan.keep.at(56));
+    CHECK_FALSE(plan.bodyDiffs.count(56));
+    CHECK(plan.pressure.at(61) == peak);
+    CHECK(plan.keep.at(62));
+    CHECK_FALSE(plan.bodyDiffs.count(62));
+    REQUIRE(plan.parents.size() == plan.deltas.size());
+    REQUIRE(plan.parents.size() == plan.heat.size());
+    REQUIRE(plan.parents.size() == plan.positions.size());
+    std::vector<bool> used(plan.parents.size());
+    for (const auto& t : plan.triangles)
+        used.at(t.p1) = used.at(t.p2) = used.at(t.p3) = true;
+    CHECK(std::all_of(used.begin(), used.end(), [](bool v) { return v; }));
+    const auto border = MeshAnalysis::NearOpenEdges(plan.positions, plan.triangles, 0, options.weldDistance);
+    for (size_t i = 0; i < plan.parents.size(); ++i) {
+        const auto [a, b] = plan.parents[i];
+        if (border[i] || (a == 62 && b == 62)) {
+            CHECK(plan.deltas[i].IsZero());
+            CHECK(plan.heat[i] == 0);
+        }
+    }
+
+    REQUIRE(f.ops.CreateSqueezePatch(state, plan, "Trimmed", {f.skirt}).ok);
+    auto* patch = f.project.GetWorkNif()->FindBlockByName<NiShape>("Trimmed Skin");
+    REQUIRE(patch);
+    CHECK(patch->GetNumVertices() == plan.parents.size());
+    CHECK(patch->GetNumTriangles() == plan.triangles.size());
+    f.ops.ApplySqueezePatch(state, true);
+    options.patchCutoff = 10;
+    CHECK_FALSE(solve().ok);
+    CHECK(state.usss.empty());
+}
+
 TEST_CASE("A narrow strap can press between the original reference vertices", "[OutfitProject][Squeeze]") {
     ProjectFixture f(.1f);
     const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::Breasts, SqueezeArea::Unmasked, SqueezeArea::Lattice);
@@ -1264,6 +1325,7 @@ TEST_CASE("A narrow strap can press between the original reference vertices", "[
     options.depth = .25f;
     options.bulge = 0;
     options.smoothing = 0;
+    options.patchCutoff = GENERATE(0.f, .05f);
     options.affectBody = true;
     UndoStateProject state;
     SqueezePatch plan;
