@@ -1081,7 +1081,7 @@ std::string OutfitStudioFrame::GetBusyReason() {
 
 	for (wxWindow* window : wxTopLevelWindows) {
 		auto dialog = dynamic_cast<wxDialog*>(window);
-		if (dialog && dialog->IsModal())
+		if (dialog && (dialog->IsModal() || (dialog->GetId() == XRCID("dlgSqueeze") && dialog->IsShown())))
 			return "The dialog '" + std::string(dialog->GetTitle().ToUTF8().data()) + "' is open.";
 	}
 

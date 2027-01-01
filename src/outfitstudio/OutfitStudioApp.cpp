@@ -48,7 +48,11 @@ public:
 			if (frame) {
 				// Use wxCallAfter to call OpenFiles on the main GUI thread
 				wxTheApp->CallAfter([frame, files]() {
-					frame->LoadFiles(files);
+					const auto busy = frame->GetBusyReason();
+					if (busy.empty())
+						frame->LoadFiles(files);
+					else
+						wxMessageBox(wxString::FromUTF8(busy), _("Cannot open files"), wxOK | wxICON_WARNING, frame);
 				});
 				return true;
 			}
