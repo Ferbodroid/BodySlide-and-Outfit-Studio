@@ -16,4 +16,8 @@ namespace ProjectUtil {
 	///   3. GameDataPath/Tools/BodySlide
 	/// Falls back to AppDir if no configured path and no fallback exists.
 	std::string GetProjectPath();
+
+	/// Shared initial directory for Outfit Studio tool preset dialogs.
+	/// Fall back to the project root if ToolPresets cannot be created.
+	std::string GetToolPresetPath();
 } // namespace ProjectUtil

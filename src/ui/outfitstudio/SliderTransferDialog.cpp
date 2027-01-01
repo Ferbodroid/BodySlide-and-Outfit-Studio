@@ -7,6 +7,7 @@ See the included LICENSE file
 
 #include "components/TransferPreset.h"
 #include "project/OutfitProject.h"
+#include "utils/ProjectUtil.h"
 
 #include <algorithm>
 #include <cmath>
@@ -257,7 +258,7 @@ void SliderTransferDialog::AutoAnchors(bool paired) {
 
 void SliderTransferDialog::SavePreset() {
 	// The source and settings are stored; the receiving shapes stay up to the user.
-	wxFileDialog file(this, _("Save transfer preset"), "", "", _("Slider Transfer presets (*.stanchors)|*.stanchors"), wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+	wxFileDialog file(this, _("Save transfer preset"), wxString::FromUTF8(ProjectUtil::GetToolPresetPath()), "", _("Slider Transfer presets (*.stanchors)|*.stanchors"), wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
 	if (file.ShowModal() != wxID_OK)
 		return;
 
@@ -292,7 +293,7 @@ void SliderTransferDialog::SavePreset() {
 }
 
 void SliderTransferDialog::LoadPreset() {
-	wxFileDialog file(this, _("Load transfer preset"), "", "", _("Slider Transfer presets (*.stanchors)|*.stanchors"), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+	wxFileDialog file(this, _("Load transfer preset"), wxString::FromUTF8(ProjectUtil::GetToolPresetPath()), "", _("Slider Transfer presets (*.stanchors)|*.stanchors"), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
 	if (file.ShowModal() != wxID_OK)
 		return;
 

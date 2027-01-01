@@ -14,6 +14,7 @@ See the included LICENSE file
 #include "components/MaskOps.h"
 #include "files/HkxFile.h"
 #include "components/ClippingFixer.h"
+#include "utils/ProjectUtil.h"
 
 #include <algorithm>
 #include <array>
@@ -166,13 +167,19 @@ public:
     }
 };
 
-// ShowModal disables the entire frame, including the camera. Leave just the
-// path to the canvas enabled and keep the preview state scoped to this loop.
+// Leave the canvas and view controls active while keeping all editing
+// commands blocked. The usual handlers keep the menu and toolbars in sync.
 int RunSqueezeDialog(wxDialog& dialog, wxGLPanel& canvas, wxGUIEventLoop& loop) {
-    auto* frame = static_cast<wxFrame*>(dialog.GetParent());
+    auto* frame = static_cast<OutfitStudioFrame*>(dialog.GetParent());
     wxWindowDisabler otherWindows(&dialog, frame);
-    wxEventBlocker commands(frame, wxEVT_MENU);
-    commands.Block(wxEVT_CONTEXT_MENU);
+    const int perspective = XRCID("btnViewPerspective");
+    const int wireframe = XRCID("btnShowWireframe");
+    auto viewToggle = [=](int id) { return id == perspective || id == wireframe; };
+    wxEventBlocker commands(frame, wxEVT_CONTEXT_MENU);
+    commands.Bind(wxEVT_MENU, [viewToggle](wxCommandEvent& e) {
+        if (viewToggle(e.GetId()))
+            e.Skip();
+    });
     commands.Bind(wxEVT_CLOSE_WINDOW, [&](wxCloseEvent& e) {
         if (e.CanVeto())
             e.Veto();
@@ -180,8 +187,28 @@ int RunSqueezeDialog(wxDialog& dialog, wxGLPanel& canvas, wxGUIEventLoop& loop) 
     });
     SqueezeCamera camera(canvas);
     auto cancel = [&]() { loop.ScheduleExit(wxID_CANCEL); };
-    auto keys = [&](wxKeyEvent& e) {
-        if (e.GetKeyCode() == WXK_ESCAPE)
+    auto viewKey = [=](wxKeyEvent& e) {
+        const int key = e.GetKeyCode();
+        int id;
+        if (key == 'W' && e.GetModifiers() == wxMOD_NONE)
+            id = wireframe;
+        else if ((key == '5' || key == '%') && e.GetModifiers() == wxMOD_SHIFT)
+            id = perspective;
+        else
+            return false;
+        if (!e.IsAutoRepeat()) {
+            wxCommandEvent toggle(wxEVT_MENU, id);
+            toggle.SetInt(!frame->menuBar->IsChecked(id));
+            frame->GetEventHandler()->ProcessEvent(toggle);
+        }
+        return true;
+    };
+    dialog.Bind(wxEVT_CHAR_HOOK, [viewKey](wxKeyEvent& e) {
+        if (!viewKey(e))
+            e.Skip();
+    });
+    auto keys = [=](wxKeyEvent& e) {
+        if (!viewKey(e) && e.GetKeyCode() == WXK_ESCAPE)
             cancel();
     };
     commands.Bind(wxEVT_CHAR_HOOK, keys);
@@ -198,15 +225,39 @@ int RunSqueezeDialog(wxDialog& dialog, wxGLPanel& canvas, wxGUIEventLoop& loop) 
             disabledMenus.push_back(i);
         }
     std::vector<wxWindow*> disabled;
+    auto disable = [&](wxWindow* control) {
+        if (control->IsThisEnabled()) {
+            control->Disable();
+            disabled.push_back(control);
+        }
+    };
     for (wxWindow* child = &canvas; child != frame; child = child->GetParent())
         for (auto* sibling : child->GetParent()->GetChildren())
-            if (sibling != child && !sibling->IsTopLevel() && sibling->IsThisEnabled()) {
-                sibling->Disable();
-                disabled.push_back(sibling);
+            if (sibling != child && !sibling->IsTopLevel() && sibling != frame->toolBarV && sibling != frame->toolBarH)
+                disable(sibling);
+
+    std::vector<std::pair<wxToolBar*, int>> disabledTools;
+    for (auto* bar : {frame->toolBarV, frame->toolBarH}) {
+        if (!bar)
+            continue;
+        for (size_t i = 0; i < bar->GetToolsCount(); ++i) {
+            auto* tool = bar->GetToolByPos(static_cast<int>(i));
+            if (tool->IsButton() && tool->IsEnabled() && !viewToggle(tool->GetId())) {
+                bar->EnableTool(tool->GetId(), false);
+                disabledTools.emplace_back(bar, tool->GetId());
             }
+            else if (tool->IsControl()) {
+                auto* control = tool->GetControl();
+                if (control != frame->cbDepthClip && control != frame->fovSlider && control->GetId() != XRCID("fovLabel"))
+                    disable(control);
+            }
+        }
+    }
     dialog.Show();
     const int result = loop.Run();
     dialog.Hide();
+    for (const auto& [bar, id] : disabledTools)
+        bar->EnableTool(id, true);
     for (auto i : disabledMenus)
         menu->EnableTop(i, true);
     for (auto* control : disabled)
@@ -809,6 +860,8 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         clearClipping();
         showPrevious(mode != Normal);
         auto view = displaySettings;
+        // Wireframe belongs to the user even while preview colors are active.
+        view.wireframe = glView->gls.GetDisplaySettings().wireframe;
         auto& skin = patchPreview.skin;
         if (mode == Normal) {
             skin.RestoreColors();
@@ -1173,7 +1226,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
     const auto defaults = encode();
     const auto presetFilter = _("Squeeze presets (*.squeeze)|*.squeeze");
     save->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
-        wxFileDialog file(&dlg, _("Save Squeeze preset"), "", "", presetFilter, wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+        wxFileDialog file(&dlg, _("Save Squeeze preset"), wxString::FromUTF8(ProjectUtil::GetToolPresetPath()), "", presetFilter, wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
         if (file.ShowModal() != wxID_OK)
             return;
         const auto data = encode();
@@ -1199,7 +1252,7 @@ void OutfitStudioFrame::OnSliderSqueeze(wxCommandEvent& WXUNUSED(event)) {
         }
     };
     load->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
-        wxFileDialog file(&dlg, _("Load Squeeze preset"), "", "", presetFilter, wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+        wxFileDialog file(&dlg, _("Load Squeeze preset"), wxString::FromUTF8(ProjectUtil::GetToolPresetPath()), "", presetFilter, wxFD_OPEN | wxFD_FILE_MUST_EXIST);
         if (file.ShowModal() != wxID_OK)
             return;
         wxFile input(file.GetPath());

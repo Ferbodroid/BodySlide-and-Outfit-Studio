@@ -8,6 +8,7 @@ See the included LICENSE file
 #include "ShrinkwrapInteraction.h"
 #include "components/TweakBrush.h"
 #include "project/ProjectOperations.h"
+#include "utils/ProjectUtil.h"
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -659,7 +660,7 @@ void ShrinkwrapDialog::SavePreset() {
 		wxMessageBox(_("Choose a projection surface first."), GetTitle(), wxOK, this);
 		return;
 	}
-	wxFileDialog file(this, _("Save Shrinkwrap preset"), "", "", _("Shrinkwrap presets (*.json)|*.json"), wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+	wxFileDialog file(this, _("Save Shrinkwrap preset"), wxString::FromUTF8(ProjectUtil::GetToolPresetPath()), "", _("Shrinkwrap presets (*.json)|*.json"), wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
 	if (file.ShowModal() != wxID_OK)
 		return;
 	ShrinkwrapPreset preset;
@@ -684,7 +685,7 @@ void ShrinkwrapDialog::SavePreset() {
 }
 
 void ShrinkwrapDialog::LoadPreset() {
-	wxFileDialog file(this, _("Load Shrinkwrap preset"), "", "", _("Shrinkwrap presets (*.json)|*.json"), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+	wxFileDialog file(this, _("Load Shrinkwrap preset"), wxString::FromUTF8(ProjectUtil::GetToolPresetPath()), "", _("Shrinkwrap presets (*.json)|*.json"), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
 	if (file.ShowModal() != wxID_OK)
 		return;
 	wxFile input(file.GetPath());

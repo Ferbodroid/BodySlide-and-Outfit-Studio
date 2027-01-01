@@ -7,6 +7,7 @@ See the included LICENSE file
 #include "ConfigurationManager.h"
 #include "StringStuff.h"
 
+#include <filesystem>
 #include <wx/dir.h>
 
 std::string ProjectUtil::GetProjectPath() {
@@ -38,4 +39,15 @@ std::string ProjectUtil::GetProjectPath() {
 
 	// If no path exists, return projectPath if configured, otherwise AppDir
 	return !projectPath.empty() ? projectPath : appDir;
+}
+
+std::string ProjectUtil::GetToolPresetPath() {
+	const auto root = GetProjectPath();
+	if (root.empty())
+		return root;
+
+	const auto path = std::filesystem::u8path(root) / "ToolPresets";
+	std::error_code error;
+	std::filesystem::create_directory(path, error);
+	return error ? root : path.u8string();
 }

@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <filesystem>
+#include <fstream>
 #include <random>
 #include <string>
 
@@ -71,4 +72,24 @@ TEST_CASE("The BodySlide folder in the game data path is the fallback", "[Projec
 
 	std::filesystem::remove_all(scope.root / "Data" / "Tools");
 	CHECK(ProjectUtil::GetProjectPath() == scope.Path("App"));
+}
+
+TEST_CASE("Tool presets share a directory under the current project root", "[ProjectUtil]") {
+	PathScope scope;
+	const auto path = scope.root / "Projects" / "ToolPresets";
+	Config.SetValue("ProjectPath", scope.Path("Projects"));
+	CHECK(ProjectUtil::GetToolPresetPath() == path.u8string());
+	CHECK(std::filesystem::is_directory(path));
+	CHECK(ProjectUtil::GetToolPresetPath() == path.u8string());
+
+	Config.SetValue("ProjectPath", "");
+	CHECK(ProjectUtil::GetToolPresetPath() == (scope.root / "App" / "ToolPresets").u8string());
+}
+
+TEST_CASE("A file blocking the tool preset directory is left alone", "[ProjectUtil]") {
+	PathScope scope;
+	const auto path = scope.root / "App" / "ToolPresets";
+	std::ofstream(path) << "existing file";
+	CHECK(ProjectUtil::GetToolPresetPath() == scope.Path("App"));
+	CHECK(std::filesystem::is_regular_file(path));
 }
