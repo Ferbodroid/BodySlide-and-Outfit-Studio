@@ -174,10 +174,11 @@ int RunSqueezeDialog(wxDialog& dialog, wxGLPanel& canvas, wxGUIEventLoop& loop) 
     wxWindowDisabler otherWindows(&dialog, frame);
     const int perspective = XRCID("btnViewPerspective");
     const int wireframe = XRCID("btnShowWireframe");
-    auto viewToggle = [=](int id) { return id == perspective || id == wireframe; };
+    const std::array<int, 5> views{XRCID("btnViewFront"), XRCID("btnViewBack"), XRCID("btnViewLeft"), XRCID("btnViewRight"), perspective};
+    auto viewCommand = [=](int id) { return id == wireframe || std::find(views.begin(), views.end(), id) != views.end(); };
     wxEventBlocker commands(frame, wxEVT_CONTEXT_MENU);
-    commands.Bind(wxEVT_MENU, [viewToggle](wxCommandEvent& e) {
-        if (viewToggle(e.GetId()))
+    commands.Bind(wxEVT_MENU, [viewCommand](wxCommandEvent& e) {
+        if (viewCommand(e.GetId()))
             e.Skip();
     });
     commands.Bind(wxEVT_CLOSE_WINDOW, [&](wxCloseEvent& e) {
@@ -192,14 +193,21 @@ int RunSqueezeDialog(wxDialog& dialog, wxGLPanel& canvas, wxGUIEventLoop& loop) 
         int id;
         if (key == 'W' && e.GetModifiers() == wxMOD_NONE)
             id = wireframe;
-        else if ((key == '5' || key == '%') && e.GetModifiers() == wxMOD_SHIFT)
-            id = perspective;
+        else if (e.GetModifiers() == wxMOD_SHIFT) {
+            // CHAR_HOOK may report a shifted symbol instead of the digit.
+            constexpr std::array<int, 5> shifted{'!', '@', '#', '$', '%'};
+            const auto index = key >= '1' && key <= '5' ? key - '1' : std::find(shifted.begin(), shifted.end(), key) - shifted.begin();
+            if (index == static_cast<int>(views.size()))
+                return false;
+            id = views[index];
+        }
         else
             return false;
         if (!e.IsAutoRepeat()) {
-            wxCommandEvent toggle(wxEVT_MENU, id);
-            toggle.SetInt(!frame->menuBar->IsChecked(id));
-            frame->GetEventHandler()->ProcessEvent(toggle);
+            wxCommandEvent command(wxEVT_MENU, id);
+            if (id == perspective || id == wireframe)
+                command.SetInt(!frame->menuBar->IsChecked(id));
+            frame->GetEventHandler()->ProcessEvent(command);
         }
         return true;
     };
@@ -242,7 +250,7 @@ int RunSqueezeDialog(wxDialog& dialog, wxGLPanel& canvas, wxGUIEventLoop& loop) 
             continue;
         for (size_t i = 0; i < bar->GetToolsCount(); ++i) {
             auto* tool = bar->GetToolByPos(static_cast<int>(i));
-            if (tool->IsButton() && tool->IsEnabled() && !viewToggle(tool->GetId())) {
+            if (tool->IsButton() && tool->IsEnabled() && !viewCommand(tool->GetId())) {
                 bar->EnableTool(tool->GetId(), false);
                 disabledTools.emplace_back(bar, tool->GetId());
             }

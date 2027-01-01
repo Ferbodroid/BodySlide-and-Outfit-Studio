@@ -2012,6 +2012,43 @@ TEST_CASE("A single masked pressure vertex stays locked through smoothing", "[Ou
     CHECK_FALSE(state.usss.back().restDiffs.count(24));
 }
 
+TEST_CASE("A thin strap can squeeze a tight fold next to a locked patch row without compensation", "[OutfitProject][Squeeze]") {
+    ProjectFixture f(.1f);
+    auto* nif = f.project.GetWorkNif();
+    auto body = *nif->GetVertsForShape(f.body);
+    // A short, steep strip beside the fixed row folds during the fine solve.
+    std::vector<float> mask(body.size());
+    for (size_t i = 66; i < 77; ++i) {
+        body[i].y = 5.05f;
+        body[i].z = -.15f;
+        mask[i] = 1;
+    }
+    nif->SetVertsForShape(f.body, body);
+    f.host.BuildMeshes();
+    REQUIRE(MaskOps::SetMask(*f.host.GetShapeMesh("Body"), mask));
+
+    MeshDeform::ContactMorphOptions options;
+    options.depth = .35f;
+    options.bulge = 0;
+    SqueezePatch plan;
+    UndoStateProject state;
+    auto result = f.ops.PrepareSqueeze({f.skirt}, {f.skirt}, options, 2.5f, state, SqueezeArea::Surface, &plan, nullptr, {f.skirt});
+    INFO(result.error);
+    REQUIRE(result.ok);
+    REQUIRE(state.usss.size() == 2);
+    CHECK(plan.bodyDiffs.empty());
+    auto moved = plan.positions;
+    for (size_t i = 0; i < moved.size(); ++i) {
+        const auto [a, b] = plan.parents[i];
+        if (mask[a] && mask[b])
+            CHECK(plan.deltas[i].IsZero());
+        moved[i] += plan.deltas[i];
+    }
+    CHECK(MeshAnalysis::CountFlippedTriangles(plan.positions, moved, plan.triangles) == 0);
+    CHECK(state.usss.front().restDiffs.at(60).length() > .05f);
+    CHECK_FALSE(state.usss.back().restDiffs.empty());
+}
+
 TEST_CASE("Thin straps follow the selected pressure shape across Squeeze modes", "[OutfitProject][Squeeze]") {
     const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::Unmasked, SqueezeArea::OpenEdges, SqueezeArea::Lattice, SqueezeArea::Breasts);
     const bool patch = GENERATE(false, true);
