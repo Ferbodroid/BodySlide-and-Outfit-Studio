@@ -918,6 +918,7 @@
     <ClInclude Include="src\project\EditorState.h" />
     <ClInclude Include="src\ui\outfitstudio\BadBonesDialog.h" />
     <ClInclude Include="src\outfitstudio\OutfitStudioFrame.h" />
+    <ClInclude Include="src\outfitstudio\AdaptiveShrinkwrapDialog.h" />
     <ClInclude Include="src\outfitstudio\OutfitStudioSession.h" />
     <ClInclude Include="src\outfitstudio\FrameHelpers.h" />
     <ClInclude Include="src\render\ViewState.h" />
@@ -1134,6 +1135,7 @@
     <ClCompile Include="src\outfitstudio\FrameSliderFiles.cpp" />
     <ClCompile Include="src\outfitstudio\FrameShapes.cpp" />
     <ClCompile Include="src\outfitstudio\AdaptiveShrinkwrapDialog.cpp" />
+    <ClCompile Include="src\outfitstudio\ShrinkwrapViewport.cpp" />
     <ClCompile Include="src\outfitstudio\FrameShapeOps.cpp" />
     <ClCompile Include="src\outfitstudio\SegmentPartitionEditor.cpp" />
     <ClCompile Include="src\outfitstudio\FrameProjectFile.cpp" />

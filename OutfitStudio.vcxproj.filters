@@ -982,6 +982,9 @@
     <ClInclude Include="src\outfitstudio\OutfitStudioFrame.h">
       <Filter>Outfit Studio</Filter>
     </ClInclude>
+    <ClInclude Include="src\outfitstudio\AdaptiveShrinkwrapDialog.h">
+      <Filter>Outfit Studio</Filter>
+    </ClInclude>
     <ClInclude Include="src\outfitstudio\OutfitStudioSession.h">
       <Filter>Outfit Studio</Filter>
     </ClInclude>
@@ -2593,6 +2596,9 @@
       <Filter>Outfit Studio</Filter>
     </ClCompile>
     <ClCompile Include="src\outfitstudio\AdaptiveShrinkwrapDialog.cpp">
+      <Filter>Outfit Studio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\outfitstudio\ShrinkwrapViewport.cpp">
       <Filter>Outfit Studio</Filter>
     </ClCompile>
     <ClCompile Include="src\outfitstudio\FrameShapeOps.cpp">

@@ -568,6 +568,7 @@ target_link_libraries(bsos_mcp PUBLIC bsos_project bsos_render bsos_physics)
 
 set(BSOS_OUTFIT_STUDIO_SOURCES
 	src/outfitstudio/AdaptiveShrinkwrapDialog.cpp
+	src/outfitstudio/ShrinkwrapViewport.cpp
 	src/outfitstudio/DropTargets.cpp
 	src/outfitstudio/OutfitStudioSession.cpp
 	src/outfitstudio/AnimationPlayer.cpp
@@ -686,6 +687,7 @@ if(BSOS_BUILD_TESTS)
 		tests/MeshRefineTest.cpp
 		tests/MeshTest.cpp
 		tests/OutfitProjectTest.cpp
+		tests/ShrinkwrapProjectTest.cpp
 		tests/SliderTransferProjectTest.cpp
 		tests/GizmoAnchorsTest.cpp
 		tests/SqueezeProjectTest.cpp
