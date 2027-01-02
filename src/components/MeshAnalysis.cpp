@@ -15,6 +15,7 @@ See the included LICENSE file
 #include <functional>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 
 using namespace nifly;
@@ -251,7 +252,15 @@ std::vector<std::vector<int>> CoincidentGroups(const std::vector<Vector3>& point
 		return std::array<int64_t, 3>{static_cast<int64_t>(std::floor(p.x / cell)), static_cast<int64_t>(std::floor(p.y / cell)), static_cast<int64_t>(std::floor(p.z / cell))};
 	};
 
-	std::map<std::array<int64_t, 3>, std::vector<int>> grid;
+	// Only look up cells. The order of groups and their members is still
+	// determined by the input vertices and the neighbor loops below.
+	struct CellHash {
+		size_t operator()(const std::array<int64_t, 3>& k) const noexcept {
+			return (static_cast<size_t>(k[0]) * 73856093u) ^ (static_cast<size_t>(k[1]) * 19349663u) ^ (static_cast<size_t>(k[2]) * 83492791u);
+		}
+	};
+	std::unordered_map<std::array<int64_t, 3>, std::vector<int>, CellHash> grid;
+	grid.reserve(points.size());
 	for (size_t i = 0; i < points.size(); i++)
 		grid[key(points[i])].push_back(static_cast<int>(i));
 

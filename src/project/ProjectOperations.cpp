@@ -1714,7 +1714,7 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     auto* reference = GetMesh(body->name.get());
     if (!reference || static_cast<size_t>(reference->nVerts) != bodyVerts.size())
         return OpResult::Fail("Missing or outdated mesh for " + body->name.get());
-    const auto bodyWeights = MaskOps::FixWeights(reference);
+    auto bodyWeights = MaskOps::FixWeights(reference);
     std::vector<float> influence;
     if (area == SqueezeArea::Lattice) {
         if (!std::isfinite(cage.expansion) || cage.expansion < 0 || !std::isfinite(cage.falloff) || cage.falloff <= 0)
@@ -1757,12 +1757,23 @@ OpResult ProjectOperations::PrepareSqueeze(const std::vector<NiShape*>& covers,
     // The body and its subdivided patch each have one fixed set of
     // vertex positions for the entire solve. Reuse their seam groups.
     MeshAnalysis::WeldGroups bodyWelds, patchWelds;
-    if (skinPatch)
+    if (skinPatch || !bodyWeights.empty())
         bodyWelds = MeshAnalysis::CoincidentGroups(bodyVerts, options.weldDistance);
+    // UV copies must move together. Honor the strongest mask before
+    // selecting the patch and interpolating its midpoint weights.
+    if (!bodyWeights.empty()) {
+        for (const auto& seam : bodyWelds) {
+            float weight = 1.f;
+            for (int i : seam)
+                weight = std::min(weight, bodyWeights[i]);
+            for (int i : seam)
+                bodyWeights[i] = weight;
+        }
+    }
     auto pressure = [&](const MeshDeform::ContactSurface* patch, const std::vector<float>& mask) -> OpResult {
         auto* seeds = skinPatch && !patch ? &skinPatch->keep : nullptr;
         MeshDeform::ContactSampling sampling;
-        if (skinPatch)
+        if (skinPatch || !bodyWeights.empty())
             sampling.welds = patch ? &patchWelds : &bodyWelds;
         sampling.midpointSeeds = seeds;
         if (!thinFaces.empty())

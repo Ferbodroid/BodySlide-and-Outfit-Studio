@@ -18,6 +18,7 @@ See the included LICENSE file
 #include <initializer_list>
 #include <queue>
 #include <unordered_map>
+#include <unordered_set>
 
 using namespace nifly;
 
@@ -153,24 +154,34 @@ UntangleResult UntangleFlips(const std::vector<Vector3>& before,
 	std::vector<Vector3> best = after;
 	size_t bestCount = flipped.size();
 
+	// A locked seam copy pins its entire group in every repair ring.
+	std::vector<bool> locked(count);
+	if (freedom) {
+		for (size_t i = 0; i < count; ++i)
+			locked[i] = freedomOf(i) <= 0;
+		for (const auto& seam : topology.welds)
+			if (std::any_of(seam.begin(), seam.end(), [&](int i) { return locked[i]; }))
+				for (int i : seam)
+					locked[i] = true;
+	}
+
 	for (int ring = 1; ring <= std::max(options.maxRings, 1) && !flipped.empty(); ring++) {
 		// The corners of the flipped triangles and the rings of neighbors around them, with their seam copies
 		std::vector<char> inRegion(count, 0);
 		std::vector<int> layer;
 		auto add = [&](int v) {
+			if (inRegion[v])
+				return;
 			const int group = topology.weldOf[v];
 			if (group < 0) {
-				if (!inRegion[v]) {
-					inRegion[v] = 1;
-					layer.push_back(v);
-				}
+				inRegion[v] = 1;
+				layer.push_back(v);
 				return;
 			}
-			for (int copy : topology.welds[group])
-				if (!inRegion[copy]) {
-					inRegion[copy] = 1;
-					layer.push_back(copy);
-				}
+			for (int copy : topology.welds[group]) {
+				inRegion[copy] = 1;
+				layer.push_back(copy);
+			}
 		};
 		for (size_t t : flipped) {
 			add(tris[t].p1);
@@ -185,19 +196,9 @@ UntangleResult UntangleFlips(const std::vector<Vector3>& before,
 					add(neighbor);
 		}
 
-		// A seam vertex with a locked copy stays with all of its copies, or the seam would open
-		auto locked = [&](size_t i) {
-			const int group = topology.weldOf[i];
-			if (group < 0)
-				return freedomOf(i) <= 0.0f;
-			for (int copy : topology.welds[group])
-				if (freedomOf(copy) <= 0.0f)
-					return true;
-			return false;
-		};
 		std::vector<int> region;
 		for (size_t i = 0; i < count; i++)
-			if (inRegion[i] && !locked(i))
+			if (inRegion[i] && !locked[i])
 				region.push_back(static_cast<int>(i));
 		if (region.empty())
 			break;
@@ -409,6 +410,8 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 					queue.push({half, static_cast<int>(a)});
 				}
 			}
+	// The first copy popped has the shortest distance for the whole seam.
+	std::vector<bool> visitedSeam(topology.welds.size());
 	while (!queue.empty()) {
 		const float dist = queue.top().first;
 		const int v = queue.top().second;
@@ -427,9 +430,12 @@ static ContactMorph ComputeContactField(const std::vector<Vector3>& bodyVerts,
 		};
 		for (int neighbor : topology.neighbors[v])
 			relax(neighbor, bodyVerts[v].DistanceTo(bodyVerts[neighbor]));
-		if (topology.weldOf[v] >= 0)
-			for (int copy : topology.welds[topology.weldOf[v]])
+		const int group = topology.weldOf[v];
+		if (group >= 0 && !visitedSeam[group]) {
+			visitedSeam[group] = true;
+			for (int copy : topology.welds[group])
 				relax(copy, 0.0f);
+		}
 	}
 
 	// Sinks in under the cover, reaching the full depth inside
@@ -1186,10 +1192,20 @@ std::vector<Vector3> PatchLift(const std::vector<Vector3>& body,
         for (int j : topology.neighbors[i])
             if (support[j] > 0)
                 edges[i].emplace_back(j, body[i].DistanceTo(body[j]));
-        if (topology.weldOf[i] >= 0)
-            for (int j : topology.welds[topology.weldOf[i]])
-                if (support[j] > 0)
-                    edges[i].emplace_back(j, 0.f);
+    }
+    // Each active copy can reach all others via one zero-length hub.
+    for (const auto& seam : topology.welds) {
+        int hub = -1;
+        for (int i : seam) {
+            if (support[i] <= 0)
+                continue;
+            if (hub < 0)
+                hub = i;
+            else {
+                edges[hub].emplace_back(i, 0.f);
+                edges[i].emplace_back(hub, 0.f);
+            }
+        }
     }
     std::vector<int> queue;
     std::vector<char> queued(count);
@@ -1291,18 +1307,25 @@ void Clearance::FitCuff(const std::vector<Vector3>& points, const std::vector<Tr
     };
     for (size_t i = 0; i < points.size(); i++)
         sample({static_cast<uint16_t>(i)});
+    // Both faces of a shared edge need the same midpoint correction.
+    std::unordered_set<Edge> sampled;
+    auto edge = [&](uint16_t i, uint16_t j) {
+        if (deltas[i].IsZero(true) && deltas[j].IsZero(true))
+            return;
+        if (sampled.emplace(std::min(i, j), std::max(i, j)).second)
+            sample({i, j});
+    };
     for (const auto& t : tris) {
         if (!ValidTriangle(t, points.size()))
             return;
         sample({t.p1, t.p2, t.p3});
-        sample({t.p1, t.p2});
-        sample({t.p2, t.p3});
-        sample({t.p3, t.p1});
+        edge(t.p1, t.p2);
+        edge(t.p2, t.p3);
+        edge(t.p3, t.p1);
     }
     if (samples.empty())
         return;
 
-    PointGrid grid(points, radius);
     std::vector<Vector3> motion(samples.size());
     for (size_t i = 0; i < samples.size(); i++) {
         const auto& s = samples[i];
@@ -1314,6 +1337,7 @@ void Clearance::FitCuff(const std::vector<Vector3>& points, const std::vector<Tr
     Restore(positions, fitted, true);
     if (fitted == motion)
         return;
+    PointGrid grid(points, radius);
     std::vector<Vector3> push(points.size());
     for (size_t i = 0; i < samples.size(); i++) {
         const auto& s = samples[i];

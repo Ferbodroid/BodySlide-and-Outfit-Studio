@@ -2021,6 +2021,52 @@ TEST_CASE("A single masked pressure vertex stays locked through smoothing", "[Ou
     CHECK_FALSE(state.usss.back().restDiffs.count(24));
 }
 
+TEST_CASE("Squeeze honors the strongest reference mask across a UV seam", "[OutfitProject][Squeeze]") {
+    const bool patch = GENERATE(false, true);
+    const float weight = GENERATE(.5f, 1.f);
+    ProjectFixture f(.1f);
+    auto* nif = f.project.GetWorkNif();
+    auto verts = *nif->GetVertsForShape(f.body);
+    std::vector<Triangle> tris;
+    f.body->GetTriangles(tris);
+    // Split the middle column of the 11 x 11 reference grid.
+    verts.reserve(132);
+    for (int i = 5; i < 121; i += 11)
+        verts.push_back(verts[i]);
+    for (auto& t : tris) {
+        if (t.p1 % 11 <= 5 && t.p2 % 11 <= 5 && t.p3 % 11 <= 5)
+            continue;
+        for (auto* v : {&t.p1, &t.p2, &t.p3})
+            if (*v % 11 == 5)
+                *v = static_cast<uint16_t>(121 + *v / 11);
+    }
+    auto* reference = nif->CreateShapeFromData("Split", &verts, &tris, nullptr);
+    REQUIRE(reference);
+    f.project.SetBaseShape(reference, false);
+    f.host.BuildMeshes();
+    auto* mesh = f.host.GetShapeMesh("Split");
+    REQUIRE(mesh);
+    std::vector<float> mask(verts.size());
+    mask[60] = weight; // Vertex 126 is its unmasked copy.
+    REQUIRE(MaskOps::SetMask(*mesh, mask));
+
+    MeshDeform::ContactMorphOptions options;
+    options.depth = .3f;
+    options.compensatePatch = patch;
+    UndoStateProject state;
+    SqueezePatch plan;
+    auto result = f.ops.PrepareSqueeze({f.skirt}, {}, options, 1.5f, state, SqueezeArea::Unmasked, patch ? &plan : nullptr);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    REQUIRE_FALSE(state.usss.empty());
+    const auto& diff = state.usss.front().restDiffs;
+    REQUIRE(diff.count(60) == (weight < 1.f));
+    REQUIRE(diff.count(126) == diff.count(60));
+    if (weight < 1.f)
+        CHECK(diff.at(60).DistanceTo(diff.at(126)) < .00001f);
+    CHECK(mesh->mask[126] == 0);
+}
+
 TEST_CASE("A masked decoration cannot block pressure from the strap in the same shape", "[OutfitProject][Squeeze]") {
     const bool patch = GENERATE(false, true);
     const auto area = GENERATE(SqueezeArea::Surface, SqueezeArea::Unmasked, SqueezeArea::Lattice);

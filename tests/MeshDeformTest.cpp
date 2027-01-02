@@ -93,6 +93,20 @@ TEST_CASE("Squeeze compensation fades over the same surface distance after subdi
     }
 }
 
+TEST_CASE("Squeeze compensation reaches every active seam copy when the first is masked", "[MeshDeform][Squeeze]") {
+    const size_t count = 512;
+    std::vector<Vector3> body(count), motion(count), normals(count, Vector3(0, 0, 1));
+    std::vector<float> support(count, 1.f);
+    support.front() = 0;
+    motion.back().z = -.4f;
+    const auto seams = MeshAnalysis::CoincidentGroups(body, .0001f);
+    const auto lift = MeshDeform::PatchLift(body, {}, normals, motion, support, 4.f, 2.f, .02f, seams);
+    REQUIRE(lift.size() == count);
+    CHECK(lift.front().IsZero());
+    for (size_t i = 1; i < count; ++i)
+        CHECK(lift[i].z == Catch::Approx(.42f));
+}
+
 TEST_CASE("A nearby panel cannot reverse a thin strap during Squeeze smoothing", "[MeshDeform][Squeeze]") {
     std::vector<Vector3> body;
     std::vector<Triangle> tris;
