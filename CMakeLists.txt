@@ -389,6 +389,7 @@ add_library(bsos_core STATIC
 	src/files/MaterialFile.cpp
 	src/files/ObjFile.cpp
 	src/files/PhysicsXmlFile.cpp
+	src/files/PluginHeadParts.cpp
 	src/files/SFLayeredMaterial.cpp
 	src/files/SFMaterialDatabase.cpp
 	src/files/SFMaterialFile.cpp
@@ -417,6 +418,7 @@ add_library(bsos_core STATIC
 	src/components/MeshRefine.cpp
 	src/components/NormalGenLayers.cpp
 	src/components/PhysicsChains.cpp
+	src/components/PhysicsStrands.cpp
 	src/components/PoseData.cpp
 	src/components/PoseDataHkx.cpp
 	src/components/PoseDataJson.cpp
@@ -471,6 +473,7 @@ target_link_libraries(bsos_render PUBLIC bsos_core ${BSOS_OPENGL_LIBRARIES} ${BS
 set(BSOS_PHYSICS_SOURCES
 	src/physics/Controller.cpp
 	src/physics/DebugDraw.cpp
+	src/physics/MotionTest.cpp
 	src/physics/SystemBuilder.cpp
 	src/physics/hdt/XmlReader.cpp
 	src/physics/hdt/hdtBoneScaleConstraint.cpp
@@ -673,9 +676,13 @@ if(BSOS_BUILD_TESTS)
 		tests/MeshAnalysisTest.cpp
 		tests/MeshDeformTest.cpp
 		tests/MeshRefineTest.cpp
+		tests/MeshTest.cpp
 		tests/OutfitProjectTest.cpp
 		tests/PhysicsChainsTest.cpp
+		tests/PhysicsStrandsTest.cpp
+		tests/PhysicsWorldSettingsTest.cpp
 		tests/PhysicsXmlFileTest.cpp
+		tests/PluginHeadPartsTest.cpp
 		tests/PoseDataJsonTest.cpp
 		tests/PoseFitTest.cpp
 		tests/PoseMathTest.cpp

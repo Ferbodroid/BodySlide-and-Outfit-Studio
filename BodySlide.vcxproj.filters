@@ -2144,6 +2144,9 @@
     <ClInclude Include="src\physics\DebugDraw.h">
       <Filter>Physics</Filter>
     </ClInclude>
+    <ClInclude Include="src\physics\MotionTest.h">
+      <Filter>Physics</Filter>
+    </ClInclude>
     <ClInclude Include="src\physics\SystemBuilder.h">
       <Filter>Physics</Filter>
     </ClInclude>
@@ -2211,6 +2214,9 @@
       <Filter>Physics</Filter>
     </ClCompile>
     <ClCompile Include="src\physics\DebugDraw.cpp">
+      <Filter>Physics</Filter>
+    </ClCompile>
+    <ClCompile Include="src\physics\MotionTest.cpp">
       <Filter>Physics</Filter>
     </ClCompile>
     <ClCompile Include="src\physics\SystemBuilder.cpp">
@@ -2288,6 +2294,9 @@
     <ClInclude Include="src\components\PhysicsChains.h">
       <Filter>Components</Filter>
     </ClInclude>
+    <ClInclude Include="src\components\PhysicsStrands.h">
+      <Filter>Components</Filter>
+    </ClInclude>
     <ClInclude Include="src\components\PoseFit.h">
       <Filter>Components</Filter>
     </ClInclude>
@@ -2331,6 +2340,9 @@
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="src\components\PhysicsChains.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
+    <ClCompile Include="src\components\PhysicsStrands.cpp">
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="src\components\PoseFit.cpp">

@@ -769,6 +769,7 @@
     <ClInclude Include="src\components\MeshDeform.h" />
     <ClInclude Include="src\components\MeshRefine.h" />
     <ClInclude Include="src\components\PhysicsChains.h" />
+    <ClInclude Include="src\components\PhysicsStrands.h" />
     <ClInclude Include="src\components\PoseFit.h" />
     <ClInclude Include="src\components\PoseMath.h" />
     <ClInclude Include="src\components\SurfaceFit.h" />
@@ -787,6 +788,7 @@
     <ClInclude Include="src\physics\NiflyBullet.h" />
     <ClInclude Include="src\physics\Controller.h" />
     <ClInclude Include="src\physics\DebugDraw.h" />
+    <ClInclude Include="src\physics\MotionTest.h" />
     <ClInclude Include="src\physics\SystemBuilder.h" />
     <ClInclude Include="src\physics\hdt\XmlReader.h" />
     <ClInclude Include="src\physics\hdt\hdtAABB.h" />
@@ -898,6 +900,7 @@
     <ClCompile Include="src\components\MeshDeform.cpp" />
     <ClCompile Include="src\components\MeshRefine.cpp" />
     <ClCompile Include="src\components\PhysicsChains.cpp" />
+    <ClCompile Include="src\components\PhysicsStrands.cpp" />
     <ClCompile Include="src\components\PoseFit.cpp" />
     <ClCompile Include="src\components\PoseMath.cpp" />
     <ClCompile Include="src\components\SurfaceFit.cpp" />
@@ -917,6 +920,7 @@
     <ClCompile Include="src\components\SliderSetInheritance.cpp" />
     <ClCompile Include="src\physics\Controller.cpp" />
     <ClCompile Include="src\physics\DebugDraw.cpp" />
+    <ClCompile Include="src\physics\MotionTest.cpp" />
     <ClCompile Include="src\physics\SystemBuilder.cpp" />
     <ClCompile Include="src\physics\hdt\XmlReader.cpp" />
     <ClCompile Include="src\physics\hdt\hdtBoneScaleConstraint.cpp" />
