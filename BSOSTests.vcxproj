@@ -337,9 +337,11 @@
     <ClCompile Include="tests\MaskTransferTest.cpp" />
     <ClCompile Include="tests\McpProtocolTest.cpp" />
     <ClCompile Include="tests\MeshAnalysisTest.cpp" />
+    <ClCompile Include="tests\SliderTransferTest.cpp" />
     <ClCompile Include="tests\MeshRefineTest.cpp" />
     <ClCompile Include="tests\MeshTest.cpp" />
     <ClCompile Include="tests\OutfitProjectTest.cpp" />
+    <ClCompile Include="tests\SliderTransferProjectTest.cpp" />
     <ClCompile Include="tests\GizmoAnchorsTest.cpp" />
     <ClCompile Include="tests\SqueezeProjectTest.cpp" />
     <ClCompile Include="tests\PhysicsChainsTest.cpp" />
@@ -373,6 +375,7 @@
     <ClCompile Include="src\components\ShrinkwrapSession.cpp" />
     <ClCompile Include="src\components\SectionPath.cpp" />
     <ClCompile Include="src\components\MeshAnalysis.cpp" />
+    <ClCompile Include="src\components\SliderTransfer.cpp" />
     <ClInclude Include="src\components\OriginTransform.h" />
     <ClInclude Include="src\render\CursorDepth.h" />
     <ClInclude Include="src\components\TransferPreset.h" />

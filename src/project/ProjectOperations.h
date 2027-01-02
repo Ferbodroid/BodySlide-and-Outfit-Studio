@@ -13,6 +13,7 @@ See the included LICENSE file
 #include "components/MeshRefine.h"
 #include "components/PoseData.h"
 #include "components/SliderPresets.h"
+#include "components/SliderTransfer.h"
 
 #include <algorithm>
 #include <cstdint>

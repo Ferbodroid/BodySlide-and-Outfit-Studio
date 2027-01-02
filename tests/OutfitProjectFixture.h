@@ -5,6 +5,7 @@ See the included LICENSE file
 
 #pragma once
 
+#include "components/SliderSetIndex.h"
 #include "project/ProjectOperations.h"
 #include "utils/ConfigurationManager.h"
 
@@ -14,6 +15,7 @@ See the included LICENSE file
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 
 namespace ProjectTest {
 using nifly::NifFile;
@@ -194,6 +196,52 @@ struct ProjectFixture {
 			return 0.0f;
 		auto it = weights->find(vertex);
 		return it != weights->end() ? it->second : 0.0f;
+	}
+};
+
+// The fixture's project, saved as set "A" into a project folder of its own
+struct SavedProjectFixture : ProjectFixture {
+	TempFolder projectFolder;
+	ProjectPathScope projectPath{projectFolder.path};
+
+	std::string Save(const std::string& setName = "A",
+					 const std::string& nifName = "Shared.nif",
+					 SharedFilesCheck check = SharedFilesCheck::Now,
+					 const SliderSetIndex* index = nullptr) {
+		wxFileName setFile(wxString::FromUTF8((projectFolder.path / "SliderSets" / (setName + ".osp")).u8string()));
+		return project.Save(setFile, wxString::FromUTF8(setName), "Shared", wxString::FromUTF8(nifName), "meshes", setName, false, true, false, false, "", "", check, index);
+	}
+
+	std::filesystem::path DataPath(const std::string& fileName) const { return projectFolder.path / "ShapeData" / "Shared" / fileName; }
+
+	// A second project in its own file that uses the shared NIF, with data of its own in the shared .osd
+	void AddOtherProject() {
+		SliderSet other;
+		other.SetName("B");
+		other.SetDataFolder("Shared");
+		other.SetInputFile("Shared.nif");
+		other.AddShapeTarget("Skirt", "Skirt");
+		size_t slider = other.CreateSlider("Flare");
+		other[slider].AddDataFile("Skirt", "SkirtFlare", "Shared.osd" + std::string(PathSepStr) + "SkirtFlare");
+
+		SliderSetFile otherFile;
+		otherFile.New((projectFolder.path / "SliderSets" / "B.osp").u8string());
+		otherFile.UpdateSet(other);
+		REQUIRE(otherFile.Save());
+
+		OSDataFile osd;
+		REQUIRE(osd.Read(DataPath("Shared.osd").u8string()));
+		osd.SetDataDiff("SkirtFlare", TargetDataDiffs{{0, Vector3(1.0f, 0.0f, 0.0f)}});
+		REQUIRE(osd.Write(DataPath("Shared.osd").u8string()));
+	}
+
+	std::set<std::string> OSDDataNames() const {
+		OSDataFile osd;
+		REQUIRE(osd.Read(DataPath("Shared.osd").u8string()));
+		std::set<std::string> names;
+		for (auto& data : osd.GetDataDiffs())
+			names.insert(data.first);
+		return names;
 	}
 };
 } // namespace ProjectTest

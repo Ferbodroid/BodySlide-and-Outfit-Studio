@@ -763,6 +763,7 @@
     <ClInclude Include="src\components\Mesh.h" />
     <ClInclude Include="src\components\MaskOps.h" />
     <ClInclude Include="src\components\MeshAnalysis.h" />
+    <ClInclude Include="src\components\SliderTransfer.h" />
     <ClInclude Include="src\components\OriginTransform.h" />
     <ClInclude Include="src\render\CursorDepth.h" />
     <ClInclude Include="src\components\TransferPreset.h" />
@@ -899,6 +900,7 @@
     <ClCompile Include="src\components\Mesh.cpp" />
     <ClCompile Include="src\components\MaskOps.cpp" />
     <ClCompile Include="src\components\MeshAnalysis.cpp" />
+    <ClCompile Include="src\components\SliderTransfer.cpp" />
     <ClCompile Include="src\components\MeshDeform.cpp" />
     <ClCompile Include="src\components\Squeeze.cpp" />
     <ClCompile Include="src\components\MeshRefine.cpp" />

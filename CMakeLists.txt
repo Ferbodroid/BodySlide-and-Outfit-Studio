@@ -414,6 +414,7 @@ add_library(bsos_core STATIC
 	src/components/MaskTransfer.cpp
 	src/components/Mesh.cpp
 	src/components/MeshAnalysis.cpp
+	src/components/SliderTransfer.cpp
 	src/components/MeshDeform.cpp
 	src/components/Squeeze.cpp
 	src/components/MeshRefine.cpp
@@ -679,11 +680,13 @@ if(BSOS_BUILD_TESTS)
 		tests/MaskTransferTest.cpp
 		tests/McpProtocolTest.cpp
 		tests/MeshAnalysisTest.cpp
+		tests/SliderTransferTest.cpp
 		tests/MeshDeformTest.cpp
 		tests/SqueezeTest.cpp
 		tests/MeshRefineTest.cpp
 		tests/MeshTest.cpp
 		tests/OutfitProjectTest.cpp
+		tests/SliderTransferProjectTest.cpp
 		tests/GizmoAnchorsTest.cpp
 		tests/SqueezeProjectTest.cpp
 		tests/PhysicsChainsTest.cpp

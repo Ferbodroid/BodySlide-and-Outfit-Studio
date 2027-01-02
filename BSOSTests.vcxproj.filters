@@ -554,6 +554,9 @@
     <ClCompile Include="tests\MeshAnalysisTest.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
+    <ClCompile Include="tests\SliderTransferTest.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
     <ClCompile Include="tests\MeshRefineTest.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
@@ -561,6 +564,9 @@
       <Filter>Tests</Filter>
     </ClCompile>
     <ClCompile Include="tests\OutfitProjectTest.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
+    <ClCompile Include="tests\SliderTransferProjectTest.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
     <ClCompile Include="tests\GizmoAnchorsTest.cpp">
@@ -630,6 +636,9 @@
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="src\components\MeshAnalysis.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
+    <ClCompile Include="src\components\SliderTransfer.cpp">
       <Filter>Components</Filter>
     </ClCompile>
     <ClInclude Include="src\components\OriginTransform.h">

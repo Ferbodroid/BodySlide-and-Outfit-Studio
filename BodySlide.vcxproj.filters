@@ -2276,6 +2276,9 @@
     <ClInclude Include="src\components\MeshAnalysis.h">
       <Filter>Components</Filter>
     </ClInclude>
+    <ClInclude Include="src\components\SliderTransfer.h">
+      <Filter>Components</Filter>
+    </ClInclude>
     <ClInclude Include="src\components\OriginTransform.h">
       <Filter>Components</Filter>
     </ClInclude>
@@ -2337,6 +2340,9 @@
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="src\components\MeshAnalysis.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
+    <ClCompile Include="src\components\SliderTransfer.cpp">
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="src\components\MeshDeform.cpp">
