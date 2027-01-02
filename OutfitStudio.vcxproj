@@ -823,6 +823,8 @@
     <ClInclude Include="src\components\PhysicsStrands.h" />
     <ClInclude Include="src\components\PoseMath.h" />
     <ClInclude Include="src\components\MeshDeform.h" />
+    <ClInclude Include="src\components\MeshDeformInternal.h" />
+    <ClInclude Include="src\components\Squeeze.h" />
     <ClInclude Include="src\components\PoseFit.h" />
     <ClInclude Include="src\components\AdaptiveShrinkwrap.h" />
     <ClInclude Include="src\components\SectionPath.h" />
@@ -910,6 +912,7 @@
     <ClInclude Include="src\project\ProjectNifHelpers.h" />
     <ClInclude Include="src\project\ProjectHost.h" />
     <ClInclude Include="src\project\ProjectOperations.h" />
+    <ClInclude Include="src\project\SqueezePatch.h" />
     <ClInclude Include="src\project\BrushStrokeController.h" />
     <ClInclude Include="src\project\EditorState.h" />
     <ClInclude Include="src\ui\outfitstudio\BadBonesDialog.h" />
@@ -1011,6 +1014,7 @@
     <ClCompile Include="src\components\PhysicsStrands.cpp" />
     <ClCompile Include="src\components\PoseMath.cpp" />
     <ClCompile Include="src\components\MeshDeform.cpp" />
+    <ClCompile Include="src\components\Squeeze.cpp" />
     <ClCompile Include="src\components\PoseFit.cpp" />
     <ClCompile Include="src\components\AdaptiveShrinkwrap.cpp" />
     <ClCompile Include="src\components\SectionPath.cpp" />
@@ -1106,6 +1110,8 @@
     <ClCompile Include="src\project\ProjectNifHelpers.cpp" />
     <ClCompile Include="src\project\ProjectHost.cpp" />
     <ClCompile Include="src\project\ProjectOperations.cpp" />
+    <ClCompile Include="src\project\ProjectOperationsSqueeze.cpp" />
+    <ClCompile Include="src\project\SqueezePatch.cpp" />
     <ClCompile Include="src\project\BrushStrokeController.cpp" />
     <ClCompile Include="src\ui\outfitstudio\BadBonesDialog.cpp" />
     <ClCompile Include="src\outfitstudio\OutfitStudioFrame.cpp" />
@@ -1134,6 +1140,7 @@
     <ClCompile Include="src\outfitstudio\FrameMasks.cpp" />
     <ClCompile Include="src\outfitstudio\FrameImportExport.cpp" />
     <ClCompile Include="src\outfitstudio\FrameConform.cpp" />
+    <ClCompile Include="src\outfitstudio\SqueezeDialog.cpp" />
     <ClCompile Include="src\outfitstudio\FrameBones.cpp" />
     <ClCompile Include="src\outfitstudio\AnimationPlayer.cpp" />
     <ClCompile Include="src\outfitstudio\DropTargets.cpp" />

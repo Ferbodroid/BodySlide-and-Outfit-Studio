@@ -340,6 +340,7 @@
     <ClCompile Include="tests\MeshRefineTest.cpp" />
     <ClCompile Include="tests\MeshTest.cpp" />
     <ClCompile Include="tests\OutfitProjectTest.cpp" />
+    <ClCompile Include="tests\SqueezeProjectTest.cpp" />
     <ClCompile Include="tests\PhysicsChainsTest.cpp" />
     <ClCompile Include="tests\PhysicsStrandsTest.cpp" />
     <ClCompile Include="tests\PhysicsWorldSettingsTest.cpp" />
@@ -349,6 +350,7 @@
     <ClCompile Include="tests\SFMorphFileTest.cpp" />
     <ClCompile Include="tests\StarfieldSpaceTest.cpp" />
     <ClCompile Include="tests\MeshDeformTest.cpp" />
+    <ClCompile Include="tests\SqueezeTest.cpp" />
     <ClCompile Include="tests\PoseFitTest.cpp" />
     <ClCompile Include="tests\PoseMathTest.cpp" />
     <ClCompile Include="tests\ProjectUtilTest.cpp" />
@@ -390,6 +392,7 @@
     <ClCompile Include="src\components\SliderSetInheritance.cpp" />
     <ClCompile Include="src\components\WeightNorm.cpp" />
     <ClCompile Include="src\components\MeshDeform.cpp" />
+    <ClCompile Include="src\components\Squeeze.cpp" />
     <ClCompile Include="src\components\PoseFit.cpp" />
     <ClCompile Include="src\components\PoseMath.cpp" />
     <ClCompile Include="src\components\SurfaceFit.cpp" />
@@ -412,6 +415,8 @@
     <ClCompile Include="src\mcp\McpProtocol.cpp" />
     <ClCompile Include="src\mcp\McpServer.cpp" />
     <ClCompile Include="src\project\ProjectOperations.cpp" />
+    <ClCompile Include="src\project\ProjectOperationsSqueeze.cpp" />
+    <ClCompile Include="src\project\SqueezePatch.cpp" />
     <ClCompile Include="src\project\ProjectPacker.cpp" />
     <ClCompile Include="src\project\BrushStrokeController.cpp" />
     <ClCompile Include="src\components\TweakBrush.cpp" />

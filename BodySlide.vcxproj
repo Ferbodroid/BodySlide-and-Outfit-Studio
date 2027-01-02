@@ -767,6 +767,8 @@
     <ClInclude Include="src\render\CursorDepth.h" />
     <ClInclude Include="src\components\TransferPreset.h" />
     <ClInclude Include="src\components\MeshDeform.h" />
+    <ClInclude Include="src\components\MeshDeformInternal.h" />
+    <ClInclude Include="src\components\Squeeze.h" />
     <ClInclude Include="src\components\MeshRefine.h" />
     <ClInclude Include="src\components\PhysicsChains.h" />
     <ClInclude Include="src\components\PhysicsStrands.h" />
@@ -898,6 +900,7 @@
     <ClCompile Include="src\components\MaskOps.cpp" />
     <ClCompile Include="src\components\MeshAnalysis.cpp" />
     <ClCompile Include="src\components\MeshDeform.cpp" />
+    <ClCompile Include="src\components\Squeeze.cpp" />
     <ClCompile Include="src\components\MeshRefine.cpp" />
     <ClCompile Include="src\components\PhysicsChains.cpp" />
     <ClCompile Include="src\components\PhysicsStrands.cpp" />

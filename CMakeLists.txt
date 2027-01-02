@@ -415,6 +415,7 @@ add_library(bsos_core STATIC
 	src/components/Mesh.cpp
 	src/components/MeshAnalysis.cpp
 	src/components/MeshDeform.cpp
+	src/components/Squeeze.cpp
 	src/components/MeshRefine.cpp
 	src/components/NormalGenLayers.cpp
 	src/components/PhysicsChains.cpp
@@ -534,6 +535,8 @@ add_library(bsos_project STATIC
 	src/project/ProjectNifHelpers.cpp
 	src/project/ProjectHost.cpp
 	src/project/ProjectOperations.cpp
+	src/project/ProjectOperationsSqueeze.cpp
+	src/project/SqueezePatch.cpp
 )
 target_link_libraries(bsos_project PUBLIC bsos_core bsos_fbx)
 
@@ -569,6 +572,7 @@ set(BSOS_OUTFIT_STUDIO_SOURCES
 	src/outfitstudio/AnimationPlayer.cpp
 	src/outfitstudio/FrameBones.cpp
 	src/outfitstudio/FrameConform.cpp
+	src/outfitstudio/SqueezeDialog.cpp
 	src/outfitstudio/FrameHelpers.cpp
 	src/outfitstudio/FrameImportExport.cpp
 	src/outfitstudio/FrameMasks.cpp
@@ -675,9 +679,11 @@ if(BSOS_BUILD_TESTS)
 		tests/McpProtocolTest.cpp
 		tests/MeshAnalysisTest.cpp
 		tests/MeshDeformTest.cpp
+		tests/SqueezeTest.cpp
 		tests/MeshRefineTest.cpp
 		tests/MeshTest.cpp
 		tests/OutfitProjectTest.cpp
+		tests/SqueezeProjectTest.cpp
 		tests/PhysicsChainsTest.cpp
 		tests/PhysicsStrandsTest.cpp
 		tests/PhysicsWorldSettingsTest.cpp

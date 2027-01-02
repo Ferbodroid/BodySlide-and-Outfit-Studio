@@ -2288,6 +2288,12 @@
     <ClInclude Include="src\components\MeshDeform.h">
       <Filter>Components</Filter>
     </ClInclude>
+    <ClInclude Include="src\components\MeshDeformInternal.h">
+      <Filter>Components</Filter>
+    </ClInclude>
+    <ClInclude Include="src\components\Squeeze.h">
+      <Filter>Components</Filter>
+    </ClInclude>
     <ClInclude Include="src\components\MeshRefine.h">
       <Filter>Components</Filter>
     </ClInclude>
@@ -2334,6 +2340,9 @@
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="src\components\MeshDeform.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
+    <ClCompile Include="src\components\Squeeze.cpp">
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="src\components\MeshRefine.cpp">

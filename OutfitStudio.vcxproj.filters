@@ -814,6 +814,12 @@
     <ClInclude Include="src\components\MeshDeform.h">
       <Filter>Components</Filter>
     </ClInclude>
+    <ClInclude Include="src\components\MeshDeformInternal.h">
+      <Filter>Components</Filter>
+    </ClInclude>
+    <ClInclude Include="src\components\Squeeze.h">
+      <Filter>Components</Filter>
+    </ClInclude>
     <ClInclude Include="src\components\PoseFit.h">
       <Filter>Components</Filter>
     </ClInclude>
@@ -1037,6 +1043,9 @@
       <Filter>Project</Filter>
     </ClInclude>
     <ClInclude Include="src\project\ProjectOperations.h">
+      <Filter>Project</Filter>
+    </ClInclude>
+    <ClInclude Include="src\project\SqueezePatch.h">
       <Filter>Project</Filter>
     </ClInclude>
     <ClInclude Include="src\project\BrushStrokeController.h">
@@ -2388,6 +2397,9 @@
     <ClCompile Include="src\components\MeshDeform.cpp">
       <Filter>Components</Filter>
     </ClCompile>
+    <ClCompile Include="src\components\Squeeze.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
     <ClCompile Include="src\components\PoseFit.cpp">
       <Filter>Components</Filter>
     </ClCompile>
@@ -2601,6 +2613,9 @@
     <ClCompile Include="src\outfitstudio\FrameConform.cpp">
       <Filter>Outfit Studio</Filter>
     </ClCompile>
+    <ClCompile Include="src\outfitstudio\SqueezeDialog.cpp">
+      <Filter>Outfit Studio</Filter>
+    </ClCompile>
     <ClCompile Include="src\outfitstudio\FrameBones.cpp">
       <Filter>Outfit Studio</Filter>
     </ClCompile>
@@ -2662,6 +2677,12 @@
       <Filter>Project</Filter>
     </ClCompile>
     <ClCompile Include="src\project\ProjectOperations.cpp">
+      <Filter>Project</Filter>
+    </ClCompile>
+    <ClCompile Include="src\project\ProjectOperationsSqueeze.cpp">
+      <Filter>Project</Filter>
+    </ClCompile>
+    <ClCompile Include="src\project\SqueezePatch.cpp">
       <Filter>Project</Filter>
     </ClCompile>
     <ClCompile Include="src\project\BrushStrokeController.cpp">

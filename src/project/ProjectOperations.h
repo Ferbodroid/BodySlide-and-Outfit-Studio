@@ -522,5 +522,6 @@ private:
 	OutfitProject& project;
 	EditorState& editor;
 
+	nifly::MatTransform ConformTransform(nifly::NiShape* shape) const;
 	Mesh* GetMesh(const std::string& shapeName) { return project.GetHost().GetShapeMesh(shapeName); }
 };

@@ -563,10 +563,16 @@
     <ClCompile Include="tests\OutfitProjectTest.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
+    <ClCompile Include="tests\SqueezeProjectTest.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
     <ClCompile Include="tests\PoseDataJsonTest.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
     <ClCompile Include="tests\MeshDeformTest.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
+    <ClCompile Include="tests\SqueezeTest.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
     <ClCompile Include="tests\PoseFitTest.cpp">
@@ -677,6 +683,9 @@
     <ClCompile Include="src\components\MeshDeform.cpp">
       <Filter>Components</Filter>
     </ClCompile>
+    <ClCompile Include="src\components\Squeeze.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
     <ClCompile Include="src\components\PoseFit.cpp">
       <Filter>Components</Filter>
     </ClCompile>
@@ -741,6 +750,12 @@
       <Filter>MCP</Filter>
     </ClCompile>
     <ClCompile Include="src\project\ProjectOperations.cpp">
+      <Filter>Project</Filter>
+    </ClCompile>
+    <ClCompile Include="src\project\ProjectOperationsSqueeze.cpp">
+      <Filter>Project</Filter>
+    </ClCompile>
+    <ClCompile Include="src\project\SqueezePatch.cpp">
       <Filter>Project</Filter>
     </ClCompile>
     <ClCompile Include="src\project\ProjectPacker.cpp">
