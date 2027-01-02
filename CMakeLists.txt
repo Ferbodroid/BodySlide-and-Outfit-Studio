@@ -593,6 +593,7 @@ set(BSOS_OUTFIT_STUDIO_SOURCES
 	src/outfitstudio/GLPanelOverlays.cpp
 	src/outfitstudio/GLPanelTools.cpp
 	src/outfitstudio/GLPanelTransform.cpp
+	src/outfitstudio/GLPanelAnchors.cpp
 	src/outfitstudio/GLPanelUndo.cpp
 	src/outfitstudio/OutfitStudioApp.cpp
 	src/outfitstudio/OutfitStudioFrame.cpp
@@ -683,6 +684,7 @@ if(BSOS_BUILD_TESTS)
 		tests/MeshRefineTest.cpp
 		tests/MeshTest.cpp
 		tests/OutfitProjectTest.cpp
+		tests/GizmoAnchorsTest.cpp
 		tests/SqueezeProjectTest.cpp
 		tests/PhysicsChainsTest.cpp
 		tests/PhysicsStrandsTest.cpp

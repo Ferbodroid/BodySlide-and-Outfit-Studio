@@ -563,6 +563,9 @@
     <ClCompile Include="tests\OutfitProjectTest.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
+    <ClCompile Include="tests\GizmoAnchorsTest.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
     <ClCompile Include="tests\SqueezeProjectTest.cpp">
       <Filter>Tests</Filter>
     </ClCompile>

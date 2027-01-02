@@ -340,6 +340,7 @@
     <ClCompile Include="tests\MeshRefineTest.cpp" />
     <ClCompile Include="tests\MeshTest.cpp" />
     <ClCompile Include="tests\OutfitProjectTest.cpp" />
+    <ClCompile Include="tests\GizmoAnchorsTest.cpp" />
     <ClCompile Include="tests\SqueezeProjectTest.cpp" />
     <ClCompile Include="tests\PhysicsChainsTest.cpp" />
     <ClCompile Include="tests\PhysicsStrandsTest.cpp" />

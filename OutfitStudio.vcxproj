@@ -1123,6 +1123,7 @@
     <ClCompile Include="src\outfitstudio\GLPanelOverlays.cpp" />
     <ClCompile Include="src\outfitstudio\GLPanelMasks.cpp" />
     <ClCompile Include="src\outfitstudio\GLPanelTransform.cpp" />
+    <ClCompile Include="src\outfitstudio\GLPanelAnchors.cpp" />
     <ClCompile Include="src\outfitstudio\GLPanelTools.cpp" />
     <ClCompile Include="src\outfitstudio\GLPanelInput.cpp" />
     <ClCompile Include="src\outfitstudio\FrameView.cpp" />

@@ -2562,6 +2562,9 @@
     <ClCompile Include="src\outfitstudio\GLPanelTransform.cpp">
       <Filter>Outfit Studio</Filter>
     </ClCompile>
+    <ClCompile Include="src\outfitstudio\GLPanelAnchors.cpp">
+      <Filter>Outfit Studio</Filter>
+    </ClCompile>
     <ClCompile Include="src\outfitstudio\GLPanelTools.cpp">
       <Filter>Outfit Studio</Filter>
     </ClCompile>
